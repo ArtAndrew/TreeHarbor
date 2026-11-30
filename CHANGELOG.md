@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.37-alpha.1 — restore backups using the default PostgreSQL schema
+
+- `backup restore-stage` now handles archives that contain `CREATE SCHEMA public`.
+  Operators can retry an existing backup in a fresh staging directory with its
+  original manifest digest. [Restore procedure](docs/restore-stage.md#retry-a-public-schema-restore).
+
 ## 0.1.36-alpha.1 — keep and restore a Standalone run
 
 - The two-agent example accepts `--export-dir` to keep a Git bundle and

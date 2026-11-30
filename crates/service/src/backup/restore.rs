@@ -158,7 +158,15 @@ async fn stage_inner(o: Options) -> Result<Value> {
         .await
         .map_err(|_| Error::Database)?;
     pg.dbname(&database);
-    restore_dump(&o.pg_restore, &pg, &copied, &output, &budget).await?;
+    restore_dump(
+        &o.pg_restore,
+        &pg,
+        &manifest.schema,
+        &copied,
+        &output,
+        &budget,
+    )
+    .await?;
     let (mut client, connection) = pg.connect(NoTls).await.map_err(|_| Error::Database)?;
     let _driver = Driver(tokio::spawn(async move {
         let _ = connection.await;
@@ -241,6 +249,7 @@ async fn stage_inner(o: Options) -> Result<Value> {
 async fn restore_dump(
     binary: &Path,
     pg: &tokio_postgres::Config,
+    schema: &str,
     backup: &Path,
     output: &Path,
     budget: &Budget,
@@ -280,6 +289,11 @@ async fn restore_dump(
         command.env("PGPASSWORD", std::ffi::OsStr::from_bytes(password));
     }
     let database = pg.get_dbname().ok_or(Error::Database)?;
+    // template0 already contains public. Some schema dumps create it explicitly.
+    // pg_restore handles both forms inside its transaction in the new database.
+    if schema == "public" {
+        command.args(["--clean", "--if-exists"]);
+    }
     command
         .env("PGDATABASE", database)
         .args([
