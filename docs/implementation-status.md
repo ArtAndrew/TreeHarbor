@@ -1,5 +1,14 @@
 # Implementation status
 
+## 0.1.37-alpha.1 — recovery with PostgreSQL's default schema
+
+The 0.1.36 ARM64 package verified a Connected backup containing two accepted
+changes, then stopped during staging because the archive tried to create
+`public` in a fresh PostgreSQL 18 database. The staging fix handles that archive
+layout and revokes old service tokens before returning a staging receipt.
+Quarantine and GitHub reconciliation follow staging.
+[Retry an affected backup](restore-stage.md#retry-a-public-schema-restore).
+
 ## 0.1.36-alpha.1 — keep a completed Standalone run
 
 The two-agent example can retain a Git bundle, a verified native backup or

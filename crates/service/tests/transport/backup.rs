@@ -20,12 +20,15 @@ fn create_backup(f: &Fixture, output: &Path, dump: &Path) -> Command {
     cmd
 }
 fn ok(output: Output) -> Value {
+    successful_json(output)["result"].clone()
+}
+fn successful_json(output: Output) -> Value {
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"].clone()
+    serde_json::from_slice(&output.stdout).unwrap()
 }
 fn save_proposal(f: &mut Fixture, base: RevisionRef) -> Value {
     f.admin_ok(&[
@@ -436,11 +439,11 @@ async fn cold_backup_restores_metadata_and_native_source_and_refuses_unsafe_inpu
     let stage = f.dir.path().join("staged");
     let input = f.dir.path().join("restore-database.url");
     files::write_private(&input, f.config.database_url.as_bytes()).unwrap();
-    let stage_command = |path: &Path, hash: &str| {
+    let stage_command = |backup: &Path, path: &Path, hash: &str| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_treeharbor"));
         command
             .args(["backup", "restore-stage", "--isolated-target", "--backup"])
-            .arg(&output)
+            .arg(backup)
             .arg("--directory")
             .arg(path)
             .args(["--manifest-sha256", hash])
@@ -453,7 +456,7 @@ async fn cold_backup_restores_metadata_and_native_source_and_refuses_unsafe_inpu
     };
     // A bad independently retained identity refuses before any output/SQL.
     assert!(
-        !stage_command(&stage, &"0".repeat(64))
+        !stage_command(&output, &stage, &"0".repeat(64))
             .output()
             .unwrap()
             .status
@@ -483,7 +486,7 @@ async fn cold_backup_restores_metadata_and_native_source_and_refuses_unsafe_inpu
     let partial_db = partial["database"].as_str().unwrap();
     assert!(partial_db.starts_with("th_restore_") && partial_db.len() == 43);
     assert!(
-        !stage_command(&failed_stage, digest)
+        !stage_command(&output, &failed_stage, digest)
             .output()
             .unwrap()
             .status
@@ -493,7 +496,7 @@ async fn cold_backup_restores_metadata_and_native_source_and_refuses_unsafe_inpu
         .batch_execute(&format!("DROP DATABASE {partial_db} WITH (FORCE)"))
         .await
         .unwrap();
-    let restored = stage_command(&stage, digest).output().unwrap();
+    let restored = stage_command(&output, &stage, digest).output().unwrap();
     assert!(
         restored.status.success(),
         "{}; {}",
@@ -511,7 +514,7 @@ async fn cold_backup_restores_metadata_and_native_source_and_refuses_unsafe_inpu
     assert!(!String::from_utf8_lossy(&restored.stdout).contains(&f.config.database_url));
     let marker = fs::read(stage.join("staged.json")).unwrap();
     assert!(
-        !stage_command(&stage, digest)
+        !stage_command(&output, &stage, digest)
             .output()
             .unwrap()
             .status
@@ -928,6 +931,63 @@ async fn cold_backup_restores_metadata_and_native_source_and_refuses_unsafe_inpu
     );
     recovered_service.0.kill().unwrap();
     recovered_service.0.wait().unwrap();
+    // Exercise a public schema originally created by the operator. Its dump
+    // contains CREATE SCHEMA public, unlike some initdb-provided namespaces.
+    // Use only the disposable restored database, preserving the source fixture.
+    let current: String = restored_sql
+        .query_one("SELECT current_database()::text", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(current, target);
+    restored_sql
+        .batch_execute(&format!(
+            "ALTER SCHEMA public RENAME TO empty_template_schema; ALTER SCHEMA {} RENAME TO public",
+            f.config.schema
+        ))
+        .await
+        .unwrap();
+    let mut public_config: Value = serde_json::from_slice(&config_bytes).unwrap();
+    public_config.as_object_mut().unwrap().remove("schema");
+    f.config_path = f.dir.path().join("default-schema-config.json");
+    files::write_private(&f.config_path, &serde_json::to_vec(&public_config).unwrap()).unwrap();
+    let public_backup = f.dir.path().join("public-backup");
+    let captured = successful_json(create_backup(&f, &public_backup, &dump).output().unwrap());
+    let public_stage = f.dir.path().join("public-stage");
+    let staged = successful_json(
+        stage_command(
+            &public_backup,
+            &public_stage,
+            captured["manifest_sha256"].as_str().unwrap(),
+        )
+        .output()
+        .unwrap(),
+    );
+    assert_eq!(staged["schema"], "public");
+    assert_eq!(staged["activation_authorized"], false);
+    let second_target = staged["database"].as_str().unwrap();
+    let suffix = second_target.strip_prefix("th_restore_").unwrap();
+    assert_eq!(
+        second_target,
+        format!("th_restore_{}", Uuid::parse_str(suffix).unwrap().simple())
+    );
+    assert_ne!(second_target, target);
+    let mut second_pg = f.config.database_config().unwrap();
+    second_pg.dbname(second_target);
+    let (second_sql, connection) = second_pg.connect(tokio_postgres::NoTls).await.unwrap();
+    let second_driver = tokio::spawn(connection);
+    let changeset = Uuid::parse_str(accepted["changeset"].as_str().unwrap()).unwrap();
+    let result: String = second_sql.query_one(
+        "SELECT 'sha256:' || encode(result_snapshot,'hex') FROM public.th_change_versions WHERE changeset=$1 AND version=1",
+        &[&changeset],
+    ).await.unwrap().get(0);
+    assert_eq!(result, accepted["result_snapshot"].as_str().unwrap());
+    drop(second_sql);
+    second_driver.await.unwrap().unwrap();
+    f.sql
+        .batch_execute(&format!("DROP DATABASE {second_target}"))
+        .await
+        .unwrap();
     driver.abort();
     drop(restored_sql);
     f.config.database_url = original_url;

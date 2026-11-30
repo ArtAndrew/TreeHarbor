@@ -43,6 +43,17 @@ treeharbor backup restore-stage \
 
 ## Result and failure handling
 
+### Retry a public schema restore
+
+If `pg-restore.stderr` reports `schema "public" already exists`, use TreeHarbor
+0.1.37-alpha.1 or later to run the same staging command in a **new directory**.
+Use the original backup, its independently retained manifest digest and the
+connection to the isolated recovery cluster. TreeHarbor creates a new database
+for each attempt. Keep the first attempt's `target.json` to identify its
+partial database. The fix works with backups written by 0.1.36-alpha.1.
+
+### Staging receipt
+
 The new directory contains:
 
 - `backup/`: the copied backup, verified before its dump is executed. Configuration,
