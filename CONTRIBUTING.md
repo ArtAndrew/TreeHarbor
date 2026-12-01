@@ -42,8 +42,9 @@ Run [Signed Connected recovery](https://github.com/ArtAndrew/TreeHarbor/actions/
 to test a signed version against a backup made by a previous one. An AMD64 runner
 creates two agent changes to the same file and records fixture PR observations.
 An ARM64 runner restores the backup, exports each PR, checks both histories with
-Git and reopens the database with the previous version. The workflow generates
-its input on GitHub and needs no repository secrets.
+Git and reopens the database with the previous version. The same backup also
+round-trips the exact public Git histories of acceptance PRs 14 and 15 as
+imported source. The workflow needs no repository secrets.
 
 ## Contribution rights during initial development
 
