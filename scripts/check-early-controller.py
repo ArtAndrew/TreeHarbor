@@ -66,6 +66,58 @@ def export(s, owner, bridge, binding, change, original, label):
             'original_git': original, 'files_and_history_git_fsck': True}
 
 
+def git_control(source, original, root):
+    """Two copies of the same selected Git blob, then two durable Git refs."""
+    root.mkdir()
+    started = monotonic_ns()
+    assert git(source, 'rev-parse', '--verify', original + '^{commit}').decode().strip() == original
+    mode, kind, tail = git(source, 'ls-tree', '-z', original, '--', PATH).split(maxsplit=2)
+    object_id, name = tail.split(b'\t')
+    assert name == PATH.encode() + b'\0' and (mode, kind) == (b'100644', b'blob')
+    raw = git(source, 'cat-file', 'blob', object_id.decode())
+    assert raw == BASE
+    for label in EDITS:
+        directory = root / label
+        directory.mkdir()
+        (directory / PATH).write_bytes(raw)
+
+    def retain(label):
+        work = root / label
+        index = root / (label + '.index')
+        env = {'PATH': os.defpath, 'LANG': 'C', 'GIT_INDEX_FILE': str(index), 'GIT_CONFIG_NOSYSTEM': '1',
+               'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_TERMINAL_PROMPT': '0'}
+
+        def plumbing(*args):
+            value = run('git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsync=all',
+                        '-c', 'core.fsyncMethod=fsync', '-c', 'user.name=CI fixture', '-c', 'user.email=ci@example.invalid',
+                        '-C', source, *args, env=env)
+            return value.stdout.decode().strip()
+
+        assert (work / PATH).read_bytes() == EDITS[label]
+        blob = plumbing('hash-object', '-w', '--no-filters', work / PATH)
+        plumbing('read-tree', original)
+        plumbing('update-index', '--cacheinfo', '100644,' + blob + ',' + PATH)
+        tree = plumbing('write-tree')
+        head = plumbing('commit-tree', tree, '-p', original, '-m', 'Retain test edit ' + label)
+        ref = 'refs/heads/ci-' + root.name + '-' + label
+        plumbing('update-ref', ref, head, '0' * 40)
+        return ref, head, monotonic_ns()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        editors = {label: pool.submit(edit, root / label, content) for label, content in EDITS.items()}
+        writes = [p.result() for p in editors.values()]
+        retained = {label: pool.submit(retain, label) for label in EDITS}
+        refs = {label: p.result() for label, p in retained.items()}
+    shutil.rmtree(root)
+    for label, (ref, head, _) in refs.items():
+        assert git(source, 'rev-parse', ref).decode().strip() == head
+        assert git(source, 'rev-parse', ref + '^').decode().strip() == original
+        assert git(source, 'diff', '--name-only', '-z', original, head) == PATH.encode() + b'\0'
+        assert git(source, 'show', ref + ':' + PATH) == EDITS[label]
+    return {'both_writes_seconds': round((max(writes) - started) / 1e9, 6),
+            'both_git_refs_saved_seconds': round((max(t for _, _, t in refs.values()) - started) / 1e9, 6)}
+
+
 def verify(binary, dsn, container, root):
     repo, pack, bundle, state = (root / n for n in ('source', 'pack', 'source.bundle', 'tasks'))
     commit = fixture(repo)
@@ -102,6 +154,7 @@ def verify(binary, dsn, container, root):
         profile = s.client(owner, 'profile-put', '--key', uid(), *FENCE, '--full')['result']['profile_digest']
         s.request(owner, 'bind', binding=binding, specification=setup)
         assert row_count('th_bases') == 0
+        git_before = git_control(repo, commit, root / 'control-before')
         with ThreadPoolExecutor(max_workers=3) as pool:
             started = monotonic_ns()
             admission = pool.submit(admit)
@@ -121,8 +174,9 @@ def verify(binary, dsn, container, root):
             base, converted, admitted = admission.result()
         assert row_count('th_bases') == 1
         saved = controller('submit', '--treeharbor', binary, '--socket', s.socket,
-                           '--credential-file', agent, '--profile-digest', profile, '--pack', pack)
+                           '--credential-file', agent, '--import-state', root / 'import.json', '--profile-digest', profile, '--pack', pack)
         accepted = monotonic_ns()
+        git_after = git_control(repo, commit, root / 'control-after')
         assert saved['git_revision'] == 'git:sha1:' + commit and saved['base'] == base and len(saved['changes']) == 2
         for key in ('changeset', 'run', 'workspace', 'result_snapshot'):
             assert len({c[key] for c in saved['changes']}) == 2
@@ -131,7 +185,7 @@ def verify(binary, dsn, container, root):
             assert change['run_origin'] == 'external_api' and change['execution_observed'] is False
             assert s.client(agent, 'api-run-status', '--run', change['run'])['result']['state'] == 'closed'
         replay = controller('submit', '--treeharbor', binary, '--socket', s.socket,
-                            '--credential-file', agent, '--profile-digest', profile, '--pack', pack)
+                            '--credential-file', agent, '--import-state', root / 'import.json', '--profile-digest', profile, '--pack', pack)
         assert replay['changes'] == saved['changes']
         assert row_count('th_changesets') == row_count('th_change_versions') == 2
         # A fresh pair selects the identical file bytes; a separately converted
@@ -150,8 +204,16 @@ def verify(binary, dsn, container, root):
         run(binary, 'git-import', '--packed', '--bundle', wrong_bundle, '--commit', 'git:sha1:' + other, '--output', wrong_pack)
         assert row_count('th_agent_runs') == 2
         rejected = controller('submit', '--treeharbor', binary, '--socket', s.socket,
-                              '--credential-file', agent, '--profile-digest', profile, '--pack', wrong_pack,
+                              '--credential-file', agent, '--import-state', root / 'import.json', '--profile-digest', profile, '--pack', wrong_pack,
                               directory=negative, check=False)
+        assert rejected.returncode != 0 and row_count('th_agent_runs') == 2
+        mismatch = json.loads((root / 'import.json').read_text())
+        mismatch['pack_fingerprint'] = 'sha256:' + '0' * 64
+        other_journal = root / 'mismatched-import.json'
+        other_journal.write_text(json.dumps(mismatch))
+        rejected = controller('submit', '--treeharbor', binary, '--socket', s.socket,
+                              '--credential-file', agent, '--import-state', other_journal,
+                              '--profile-digest', profile, '--pack', pack, directory=negative, check=False)
         assert rejected.returncode != 0 and row_count('th_agent_runs') == 2
         negative_done = monotonic_ns()
         # Projections must reproduce both independent edits solely from the
@@ -173,6 +235,7 @@ def verify(binary, dsn, container, root):
 
     return {'version': 1, 'binary': run(binary, '--version').stdout.decode().strip(),
             'fixture_files': EXTRA_FILES + 1, 'selected_path': PATH, 'pinned_git_head': commit,
+            'targeted_git_controls': {'before': git_before, 'after': git_after},
             'both_edits_before_native_base_registered': after_writes == 0,
             'native_bases_observed_after_both_writes': after_writes,
             'elapsed_seconds': {'checkout_ready': seconds(prepared), 'write_a': seconds(writes['a']),
@@ -182,7 +245,8 @@ def verify(binary, dsn, container, root):
                                 'retry_and_negative_check_done': seconds(negative_done)},
             'projection_export_and_verification_duration_seconds': round((done - negative_done) / 1e9, 6),
             'elapsed_including_negative_check_seconds': seconds(done),
-            'other_commit_with_same_selected_bytes_rejected': True, 'changes': proof}
+            'other_commit_with_same_selected_bytes_rejected': True, 'mismatched_import_journal_rejected': True,
+            'changes': proof}
 
 
 if __name__ == '__main__':

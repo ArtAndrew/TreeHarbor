@@ -64,5 +64,6 @@ jobs:
           jq -r '"Two independent fixture processes changed `shared.txt` from `limit=10` to `limit=20` and `limit=30`.",
             "Both writes completed by \([.elapsed_seconds.write_a,.elapsed_seconds.write_b]|max) s. At that point PostgreSQL contained \(.native_bases_observed_after_both_writes) registered bases.",
             "TreeHarbor acknowledged the import at \(.elapsed_seconds.source_import_receipt) s. Both changes were accepted and their contexts closed at \(.elapsed_seconds.both_changes_saved_and_closed) s.",
+            "The targeted Git controls (before and after the service trial) finished both writes at \(.targeted_git_controls.before.both_writes_seconds) s and \(.targeted_git_controls.after.both_writes_seconds) s, and retained two Git refs at \(.targeted_git_controls.before.both_git_refs_saved_seconds) s and \(.targeted_git_controls.after.both_git_refs_saved_seconds) s.",
             "Both projected Git histories passed strict fsck and contained only the requested edit relative to their original parent."' \
             "$RUNNER_TEMP/early-result.json" >> "$GITHUB_STEP_SUMMARY"
