@@ -804,23 +804,43 @@ fn capture_git_inner(
         return Err(Error::Limit);
     }
     files::write_private(&stage.path().join("manifest.json"), &raw).map_err(|_| Error::Output)?;
-    let reopen = |path: &Path| {
-        if !packed {
-            return Pack::open(path);
-        }
-        let private = files::private_directory(path).map_err(|_| Error::Output)?;
-        Pack::open_private(
-            private,
-            Limits {
-                objects: request.limits.objects as u64,
-                bytes: request.limits.source_bytes,
-            },
-            Some(deadline),
-        )
-    };
-    drop(reopen(stage.path())?);
+    if !packed {
+        drop(Pack::open(stage.path())?);
+        publish_stage(stage.path(), &parent, name)?;
+        return Pack::open(&output);
+    }
+
+    // A single open data file backs all frames in the v4 store.
+    // Keep that validated store across the atomic directory rename. Verify
+    // both published inputs still name the same unchanged regular files.
+    let mut inputs = Vec::with_capacity(2);
+    for file_name in ["manifest.json", "frames.bin"] {
+        let fd = File::from(unix(unixfs::open(
+            stage.path().join(file_name),
+            flags(false),
+            Mode::empty(),
+        ))?);
+        let before = unix(unixfs::fstat(&fd))?;
+        inputs.push((file_name, fd, before));
+    }
+    let private = files::private_directory(stage.path()).map_err(|_| Error::Output)?;
+    let mut verified = Pack::open_private(
+        private,
+        Limits {
+            objects: request.limits.objects as u64,
+            bytes: request.limits.source_bytes,
+        },
+        Some(deadline),
+    )?;
     publish_stage(stage.path(), &parent, name)?;
-    reopen(&output)
+    for (file_name, fd, before) in inputs {
+        confirm_root(&fd, &output.join(file_name), &before)?;
+    }
+    if Instant::now() >= deadline {
+        return Err(Error::Limit);
+    }
+    verified.directory = output;
+    Ok(verified)
 }
 
 pub(crate) fn publish_stage(stage: &Path, parent: &Path, name: &OsStr) -> Result<()> {

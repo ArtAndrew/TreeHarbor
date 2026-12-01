@@ -149,7 +149,45 @@ impl ManagedStore {
     pub fn put(&self, generation: i64, object: &PreparedObject) -> Result<DurableObject> {
         let store = LocalStore::open(self.directory(generation)?, &self.tenant)?;
         store.write_verified_frame(object.id, &object.bytes)?;
-        Ok(DurableObject {
+        Ok(self.receipt(generation, object))
+    }
+
+    /// Store reserved frames in order. A failed batch yields no durable receipts.
+    pub fn put_batch(&self, items: &[(i64, &PreparedObject)]) -> Result<Vec<DurableObject>> {
+        // Bound the number of simultaneously open files independently of the caller.
+        for group in items.chunks(32) {
+            self.write_group(group)?;
+        }
+        Ok(items
+            .iter()
+            .map(|&(generation, object)| self.receipt(generation, object))
+            .collect())
+    }
+
+    fn write_group(&self, items: &[(i64, &PreparedObject)]) -> Result<()> {
+        let mut stores = BTreeMap::new();
+        let mut staged = Vec::with_capacity(items.len());
+        for &(generation, object) in items {
+            let store = match stores.entry(generation) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    entry.insert(LocalStore::open(self.directory(generation)?, &self.tenant)?)
+                }
+            };
+            staged.push(store.stage_frame(object.id, &object.bytes)?);
+        }
+        // All staged bytes must be durable before any no-clobber placement.
+        // Issuing simultaneous fsyncs lets the filesystem group its commits.
+        sync_group(&staged, |tmp| tmp.as_file().sync_all().map_err(io_error))?;
+        let mut placed = Vec::with_capacity(items.len());
+        for (&(generation, object), tmp) in items.iter().zip(staged) {
+            placed.push(stores[&generation].place_frame(object.id, &object.bytes, tmp)?);
+        }
+        sync_group(&placed, |frame| frame.sync())
+    }
+
+    fn receipt(&self, generation: i64, object: &PreparedObject) -> DurableObject {
+        DurableObject {
             tenant: self.tenant().into(),
             backend: self.backend.clone(),
             generation,
@@ -157,7 +195,7 @@ impl ManagedStore {
             kind: object.kind,
             length: object.length() as i64,
             references: object.references.clone(),
-        })
+        }
     }
     pub fn get(&self, generation: i64, id: ObjectId) -> Result<Object> {
         self.open_object(generation, id)?.read()
@@ -227,4 +265,32 @@ impl ManagedStore {
                 .ok_or(Error::InvalidObject("object directory"))?,
         )
     }
+}
+
+/// Scope the workers to the caller's existing write permit. At most eight
+/// files per request are syncing at once, including the calling thread.
+fn sync_group<T: Sync>(files: &[T], sync: impl Fn(&T) -> Result<()> + Sync) -> Result<()> {
+    let lanes = 8;
+    if files.len() < lanes {
+        return files.iter().try_for_each(sync);
+    }
+    let mut groups = files.chunks(files.len().div_ceil(lanes));
+    let first = groups.next().expect("nonempty sync group");
+    let sync_chunk = |group: &[T]| group.iter().try_for_each(&sync);
+    std::thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for group in groups {
+            let worker = std::thread::Builder::new()
+                .spawn_scoped(scope, || sync_chunk(group))
+                .map_err(io_error)?;
+            workers.push(worker);
+        }
+        sync_chunk(first)?;
+        for worker in workers {
+            worker
+                .join()
+                .map_err(|_| Error::Storage("source file sync worker stopped".into()))??;
+        }
+        Ok(())
+    })
 }

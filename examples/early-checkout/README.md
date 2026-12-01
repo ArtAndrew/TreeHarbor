@@ -1,0 +1,60 @@
+# Edit one file while a Git commit is being imported
+
+This experimental controller gives two tasks writable copies of one file from a pinned, locally available Git commit. They can edit while the controller imports the full history. Each edit becomes a separate retained ChangeSet after admission.
+
+On a GitHub-hosted AMD64 runner, two scripted jobs finished their edits in **0.088 s** while the database still had no accepted base. The signed 0.1.39 service accepted the base at **1.886 s** and retained both edits by **2.164 s**. A Git-only control projecting the same file took **0.036–0.037 s** for the two edits and **0.047–0.051 s** to save both Git refs. The input was already local. Each task needed one file from a 1,537-file repository. [Run and Git exports](https://github.com/ArtAndrew/TreeHarbor/actions/runs/46742007199) · [Raw observations](../../docs/benchmarks/early-one-file-20261201.json).
+
+To reproduce it in a fork, open **Actions → Pinned early checkout and retained changes → Run workflow**. The runner installs the signed package, starts disposable PostgreSQL and checks both Git histories after deleting the working files.
+
+Run the commands from a checkout of this repository with Python 3.8+, Git and the [signed Linux package](../../docs/try-treeharbor.md). The example works with 0.1.39-alpha.1. To build the CLI from this checkout, use `cargo build --locked --release -p treeharbor-service` and add `$PWD/target/release` to `PATH`.
+
+Use a [configured Connected service](../../docs/connected-pr-preview.md) on a disposable repository. Set `SOURCE` to a trusted local Git repository, `COMMIT` to the full commit hex held by an operator-controlled ref, and `PRIVATE` to an absolute, new owner-only working directory (0700). Set `SOURCE_REF` to that full ref name and keep it pointing to the same commit until capture and import complete. The commit must contain a root-level `shared.txt`, initially `limit=10`. Supply the service's `TENANT`, `REPOSITORY` (UUID), `EPOCH`, `SOCKET` and `PROFILE` (digest of a registered full profile, or a sparse profile that includes `shared.txt`). The importer needs `repository.write` in `IMPORT_CREDENTIAL`; the external controller needs `read`, `workspace.write` and `change.write` in `AGENT_CREDENTIAL`.
+
+```sh
+set -eu
+umask 077
+example=examples/early-checkout/controller.py
+state="$PRIVATE/early-task"
+format=$(git -C "$SOURCE" rev-parse --show-object-format)
+(
+  test "$(git -C "$SOURCE" rev-parse --verify "${SOURCE_REF}^{commit}")" = "$COMMIT" &&
+  git -C "$SOURCE" bundle create "$PRIVATE/early.bundle" "$SOURCE_REF" &&
+  treeharbor git-import --bundle "$PRIVATE/early.bundle" --commit "git:$format:$COMMIT" \
+    --output "$PRIVATE/early-pack" &&
+  treeharbor client --socket "$SOCKET" --credential-file "$IMPORT_CREDENTIAL" \
+    source-import --pack "$PRIVATE/early-pack" --state "$PRIVATE/early-upload.json" \
+    --authority connected --epoch "$EPOCH"
+) >"$PRIVATE/early-import.log" &
+import_pid=$!
+trap 'wait "$import_pid" || :' EXIT
+
+python3 "$example" prepare --source "$SOURCE" --git-commit "$COMMIT" \
+  --path shared.txt --state "$state" --tenant "$TENANT" --repository "$REPOSITORY" --epoch "$EPOCH"
+
+# Run the two trusted fixture steps in different directories.
+(cd "$state/workspaces/a" && printf 'limit=20\n' >shared.txt) &
+pid_a=$!
+(cd "$state/workspaces/b" && printf 'limit=30\n' >shared.txt) &
+pid_b=$!
+wait "$pid_a"
+wait "$pid_b"
+python3 "$example" capture --state "$state"
+# Both tasks have stopped; their captured results survive removal of these directories.
+rm -r -- "$state/workspaces/a" "$state/workspaces/b"
+wait "$import_pid"
+trap - EXIT
+
+python3 "$example" submit --state "$state" --treeharbor "$(command -v treeharbor)" \
+  --socket "$SOCKET" --credential-file "$AGENT_CREDENTIAL" --profile-digest "$PROFILE" \
+  --pack "$PRIVATE/early-pack" --import-state "$PRIVATE/early-upload.json"
+```
+
+The final JSON contains two run IDs, two ChangeSet IDs, their common base and two result snapshots. The controller verifies the scoped import journal, checks the service's repository and epoch and compares admitted bytes and mode against the Git preimage. It closes each external context after saving its change.
+
+If admission fails, keep the captured files and resume the same `source-import` with its original pack and state. A failed conversion requires a fresh pack directory built from the same commit. After a lost submission or close response, repeat `submit` using the same controller state, pack, journal, profile and owner. Its request keys and both ChangeSet IDs survive restart.
+
+The file views contain raw Git blob bytes, including in repositories with checkout filters or archive attributes. This example supports one existing regular or executable root-level file up to 1 MiB. Use it for jobs that actually require only that path. It rejects symlinks, extra files and deletions. The caller must stop and fence every writer before capture. The two shell commands above are trusted fixtures. For untrusted workers, pass only each task's own view into your execution sandbox and keep the Git repository, service socket, credentials and controller journal outside it.
+
+If an incorrect profile blocks baseline reads, close the external run recorded in `intent.json` with `api-run-close` and use a new task pair with the correct profile. The retained operation keys bind the original profile. [External context lifecycle](../../docs/external-api-runs.md).
+
+TreeHarbor records `origin: external_api` and `execution_observed: false`. Import still incurs full native admission costs. Measure time to both first writes and to both retained changes, and use an equally sparse Git baseline. A whole-repository build needs a different workspace profile.

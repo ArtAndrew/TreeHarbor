@@ -16,7 +16,7 @@ commit reachable while Git creates the bundle.
 mkdir -m 700 "$PWD/import-demo"
 FULL_COMMIT_ID=$(git -C "$SOURCE_REPO" rev-parse --verify 'refs/heads/main^{commit}')
 git -C "$SOURCE_REPO" bundle create "$PWD/import-demo/source.bundle" --all
-treeharbor git-import --bundle "$PWD/import-demo/source.bundle" \
+treeharbor git-import --packed --bundle "$PWD/import-demo/source.bundle" \
   --commit "git:sha1:$FULL_COMMIT_ID" --output "$PWD/import-demo/pack"
 ```
 
@@ -28,6 +28,8 @@ Use `git:sha256:...` for a SHA-256 repository and a Git supporting that format.
 GitHub support is a separate integration; local SHA-256 interop makes no hosting
 compatibility claim. `--git` accepts an absolute operator-selected executable
 (default `/usr/bin/git`), never an executable chosen by an untrusted agent.
+
+The example writes the [v4 packed layout](#packed-local-git-import-manifest-v4), supported since 0.1.31. Omit `--packed` for older readers.
 
 The output must be new and its existing parent directory owner-only (`0700`).
 The command prints JSON with native `revision`, `snapshot`, object count,

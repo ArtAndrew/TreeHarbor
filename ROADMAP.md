@@ -1,6 +1,6 @@
 # Roadmap
 
-The [0.1.39 Linux alpha](https://github.com/ArtAndrew/TreeHarbor/releases/tag/v0.1.39-alpha.1) supports GitHub draft PRs in Connected and a native branch and review workflow in experimental Standalone. On GitHub-hosted machines the signed package has recovered [public PR histories](https://github.com/ArtAndrew/TreeHarbor/actions/runs/46708030103) and [a protected Standalone branch](https://github.com/ArtAndrew/TreeHarbor/actions/runs/46720226031) from cold backups.
+The [signed Linux alpha](https://github.com/ArtAndrew/TreeHarbor/releases) supports GitHub draft PRs in Connected and a native branch and review workflow in experimental Standalone. On GitHub-hosted machines the signed package has recovered [public PR histories](https://github.com/ArtAndrew/TreeHarbor/actions/runs/46708030103) and [a protected Standalone branch](https://github.com/ArtAndrew/TreeHarbor/actions/runs/46720226031) from cold backups.
 
 ## Next releases
 

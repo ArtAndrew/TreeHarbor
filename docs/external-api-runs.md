@@ -27,6 +27,10 @@ GitHub publication or merge authority. Keep credentials outside untrusted code.
 
 ## One task
 
+For two independent edits to one known file, an [external controller example](../examples/early-checkout/README.md)
+can start both tasks from the pinned local Git commit while the importer runs.
+It registers the external runs after admission and checks the preimage before submitting either change.
+
 ### Save creation identities automatically
 
 The CLI provides `api-run-new` starting with 0.1.7-alpha.1. It generates the workspace ID,

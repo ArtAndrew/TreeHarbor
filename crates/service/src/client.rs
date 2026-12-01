@@ -182,7 +182,7 @@ pub(crate) async fn send_source_blobs(
     frames: &[(treeharbor_core::ObjectId, Vec<u8>)],
     timeout: Duration,
     purpose: treeharbor_metadata::uploads::Purpose,
-) -> Result<Reply> {
+) -> Result<(Reply, hyper::HeaderMap)> {
     use treeharbor_metadata::uploads::Purpose;
     let purpose = match purpose {
         Purpose::Human => "source",
@@ -195,16 +195,21 @@ pub(crate) async fn send_source_blobs(
         credential.scope.repository(),
         upload
     );
-    send_request_to(
+    let raw = exchange(
         Endpoint::Unix(socket),
         &credential.token,
-        "PUT",
-        path,
-        "application/octet-stream",
-        crate::source_batch::encode(frames)?,
+        Exchange {
+            method: "PUT",
+            uri: path,
+            content_type: "application/octet-stream",
+            body: crate::source_batch::encode(frames)?,
+            max_response: MAX_RESPONSE,
+            output: None,
+        },
         timeout,
     )
-    .await
+    .await?;
+    Ok((raw.json_reply()?, raw.headers))
 }
 async fn send_uploaded_object(
     endpoint: Endpoint<'_>,
@@ -371,11 +376,7 @@ async fn send_request_to(
         timeout,
     )
     .await?;
-    let body = serde_json::from_slice(&raw.bytes).map_err(|_| Error::Http)?;
-    Ok(Reply {
-        status: raw.status,
-        body,
-    })
+    raw.json_reply()
 }
 pub async fn history(
     socket: &Path,
@@ -497,6 +498,14 @@ pub(crate) struct RawReply {
     pub headers: hyper::HeaderMap,
     pub bytes: Bytes,
     pub file: Option<std::fs::File>,
+}
+impl RawReply {
+    fn json_reply(&self) -> Result<Reply> {
+        Ok(Reply {
+            status: self.status,
+            body: serde_json::from_slice(&self.bytes).map_err(|_| Error::Http)?,
+        })
+    }
 }
 struct Exchange {
     method: &'static str,
