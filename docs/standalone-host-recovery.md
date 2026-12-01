@@ -70,6 +70,29 @@ through TreeHarbor. The validator that ran a check can read its execution
 record with a fresh token scoped to `read`. Provision a replacement worker
 separately when you are ready to resume agent execution.
 
+## Resume a pending change on protected main
+
+Quarantine cancels queue entries and candidates that were still open when the
+source stopped. Read the old entry with `queue_status`. An entry cancelled by
+recovery reports `restore_quarantine`. The accepted ChangeSet version, its base
+revision and its earlier check records remain available for review.
+
+1. Register a replacement node and provision the validator image named by the
+   recovered check policy. The cold backup contains the policy and the image
+   identity. Supply the matching image from your trusted image store.
+2. Have the change owner enqueue the saved ChangeSet and version again. Advance
+   the new entry against the current branch head and inspect its candidate.
+3. Assign a new check run to that candidate and collect its result. Record a
+   fresh approval from an authorized reviewer. Land the candidate using a
+   stable request key. If the reply is lost, retry with the same candidate and
+   key, then read the branch generation.
+
+The [native queue commands](native-integration.md) and [managed check guide](managed-checks.md)
+cover the individual operations. The [two-machine recovery workflow](../.github/workflows/standalone-recovery.yml)
+exercises this path with two agents editing the same file. It exports the
+resolved branch before the outage and compares the complete Git history after
+the replacement service restarts.
+
 ## Recorded recovery
 
 On November 19, 2026, two Linux ARM64 VMs on the same physical machine ran the

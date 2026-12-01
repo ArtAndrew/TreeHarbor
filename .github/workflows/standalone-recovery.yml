@@ -1,0 +1,100 @@
+name: Signed Standalone recovery
+on:
+  pull_request:
+    paths:
+      - .github/workflows/standalone-recovery.yml
+      - scripts/check-standalone-recovery.py
+      - scripts/ci/install-verified-alpha.sh
+      - scripts/ci/recovery_host.py
+      - scripts/ci/run-connected-recovery.sh
+      - scripts/ci/standalone-recovery-host.sh
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Signed Linux release used on both machines
+        type: string
+        required: true
+        default: v0.1.39-alpha.1
+permissions:
+  contents: read
+  actions: read
+  attestations: read
+env:
+  RELEASE_TAG: ${{ inputs.release_tag || 'v0.1.39-alpha.1' }}
+jobs:
+  donor:
+    name: Stop before landing a checked change
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.backup.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install the signed package and prepare gVisor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/standalone-recovery-host.sh
+      - name: Run both agents and save the stopped repository
+        id: backup
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/source"
+          bash scripts/ci/run-connected-recovery.sh standalone-donor "$RUNNER_TEMP/source" \
+            --binary "$RUNNER_TEMP/package/bin/treeharbor"
+          cd "$RUNNER_TEMP"
+          tar -cf standalone-backup.tar -C source backup checkpoint.json
+          echo "sha256=$(sha256sum standalone-backup.tar | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Transfer the synthetic cold backup
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: standalone-backup-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/standalone-backup.tar
+          if-no-files-found: error
+          retention-days: 1
+  restore:
+    name: Recheck and land the saved change on a second machine
+    needs: donor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install the same signed package and prepare gVisor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/standalone-recovery-host.sh
+      - name: Verify the donor handoff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.donor.outputs.artifact }}
+          EXPECTED_SHA256: ${{ needs.donor.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          cd "$RUNNER_TEMP"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" |
+            jq -e --arg run "$GITHUB_RUN_ID" '.workflow_run.id == ($run | tonumber) and (.expired | not)' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > handoff.zip
+          unzip -p handoff.zip standalone-backup.tar > standalone-backup.tar
+          printf '%s  standalone-backup.tar\n' "$EXPECTED_SHA256" | sha256sum --check --strict
+          mkdir -m 700 restored
+          python3 -c 'import tarfile; tarfile.open("standalone-backup.tar").extractall("restored", filter="data")'
+      - name: Resume protected publication and retry after restart
+        run: |
+          bash scripts/ci/run-connected-recovery.sh standalone-restore "$RUNNER_TEMP/restored" \
+            --binary "$RUNNER_TEMP/package/bin/treeharbor" --result "$RUNNER_TEMP/standalone-proof.json"
+          jq -r '"Recovered \(.historical_change_versions) accepted change versions and \(.historical_checks) check records.",
+            "A fresh check and review admitted the same change. The landing survived a restart and an identical retry.",
+            "Git export retained all \(.source_commits) original commits and contains \(.final_commits) commits after publication."' \
+            "$RUNNER_TEMP/standalone-proof.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the comparison and admission evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: standalone-recovery-proof-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/standalone-proof.json
+          if-no-files-found: error
+          retention-days: 30

@@ -12,6 +12,8 @@ case "$phase" in
     donor) tool=pg_dump; script="$scripts/check-connected-publisher.py" ;;
     rehearse) tool=pg_restore; script="$scripts/check-connected-publisher.py" ;;
     inspect|publish) tool=pg_restore; script="$scripts/check-connected-publisher.py"; network=() ;;
+    standalone-donor) tool=pg_dump; script="$scripts/check-standalone-recovery.py" ;;
+    standalone-restore) tool=pg_restore; script="$scripts/check-standalone-recovery.py" ;;
     *) exit 2 ;;
 esac
 root=$(mktemp -d /tmp/thdr-pg.XXXXXXXX)
@@ -40,11 +42,16 @@ printf '#!/bin/sh\nexec /usr/bin/docker exec -i -e PGDATABASE -e PGUSER -e PGPAS
 chmod 0700 "$root/$tool"
 sudo -n unshare "${network[@]}" --uts -- /bin/sh -ec '
     /usr/bin/hostname localhost
-    user=$1
-    shift
+    user=$1 pg=$2 scratch=$3
+    shift 3
     case "$2" in
         inspect|publish) ;;
         *) test -z "$(/usr/sbin/ip route show)" && test -z "$(/usr/sbin/ip -6 route show default)" || exit 1 ;;
     esac
+    case "$2" in
+        standalone-donor|standalone-restore)
+            exec /usr/sbin/runuser -u "$user" -- /usr/bin/env -i PATH=/usr/bin:/bin LANG=C \
+                TH_RUNTIME_PG_CONTAINER="$pg" RUNNER_TEMP="$scratch" /usr/bin/python3 -B "$@" ;;
+    esac
     exec /usr/sbin/runuser -u "$user" -- /usr/bin/env -i PATH=/usr/bin:/bin LANG=C /usr/bin/python3 -B "$@"
-' driver "$(id -un)" "$script" "$phase" "$@" --database-url-file "$root/database.url" --pg-tool "$root/$tool"
+' driver "$(id -un)" "$pg" "$root" "$script" "$phase" "$@" --database-url-file "$root/database.url" --pg-tool "$root/$tool"
