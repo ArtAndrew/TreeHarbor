@@ -22,7 +22,12 @@ release_volumes() {
     volumes=()
 }
 cleanup() {
-    docker rm --force --volumes "$container" >/dev/null 2>&1 || true
+    if docker inspect "$container" >/dev/null 2>&1; then
+        docker stop --time 15 "$container" >/dev/null || return 1
+        if docker inspect "$container" >/dev/null 2>&1; then docker rm --volumes "$container" >/dev/null || return 1; fi
+    fi
+    # PostgreSQL may have left these precise socket entries owned by its container user.
+    sudo -n rm -f -- "$root/pg/.s.PGSQL.5432" "$root/pg/.s.PGSQL.5432.lock"
     sudo -n rm -f -- "$helper"
     sudo -n rmdir -- "$helper_dir"
     release_volumes || return 1
