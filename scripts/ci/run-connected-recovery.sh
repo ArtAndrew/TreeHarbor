@@ -3,8 +3,17 @@ set -Eeuo pipefail
 umask 077
 phase=$1
 shift
-case "$phase" in create|upgrade) tool=pg_dump ;; restore) tool=pg_restore ;; *) exit 2 ;; esac
-script=$(cd "$(dirname "$0")/.." && pwd)/check-connected-recovery.py
+scripts=$(cd "$(dirname "$0")/.." && pwd)
+script="$scripts/check-connected-recovery.py"
+network=(--net)
+case "$phase" in
+    create|upgrade) tool=pg_dump ;;
+    restore) tool=pg_restore ;;
+    donor) tool=pg_dump; script="$scripts/check-connected-publisher.py" ;;
+    rehearse) tool=pg_restore; script="$scripts/check-connected-publisher.py" ;;
+    inspect|publish) tool=pg_restore; script="$scripts/check-connected-publisher.py"; network=() ;;
+    *) exit 2 ;;
+esac
 root=$(mktemp -d /tmp/thdr-pg.XXXXXXXX)
 mkdir "$root/pg"
 chmod 0777 "$root/pg"
@@ -29,11 +38,13 @@ printf 'host=%s/pg user=treeharbor_test dbname=treeharbor_test\n' "$root" > "$ro
 printf '#!/bin/sh\nexec /usr/bin/docker exec -i -e PGDATABASE -e PGUSER -e PGPASSWORD %s %s "$@"\n' \
     "$pg" "$tool" > "$root/$tool"
 chmod 0700 "$root/$tool"
-sudo -n unshare --net --uts -- /bin/sh -ec '
+sudo -n unshare "${network[@]}" --uts -- /bin/sh -ec '
     /usr/bin/hostname localhost
-    test -z "$(/usr/sbin/ip route show)"
-    test -z "$(/usr/sbin/ip -6 route show default)"
     user=$1
     shift
+    case "$2" in
+        inspect|publish) ;;
+        *) test -z "$(/usr/sbin/ip route show)" && test -z "$(/usr/sbin/ip -6 route show default)" || exit 1 ;;
+    esac
     exec /usr/sbin/runuser -u "$user" -- /usr/bin/env -i PATH=/usr/bin:/bin LANG=C /usr/bin/python3 -B "$@"
 ' driver "$(id -un)" "$script" "$phase" "$@" --database-url-file "$root/database.url" --pg-tool "$root/$tool"

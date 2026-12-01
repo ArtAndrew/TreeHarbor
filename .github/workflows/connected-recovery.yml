@@ -4,6 +4,7 @@ on:
     paths:
       - .github/workflows/connected-recovery.yml
       - scripts/check-connected-recovery.py
+      - scripts/ci/recovery_host.py
       - scripts/ci/recovery_sources.py
       - scripts/ci/install-verified-alpha.sh
       - scripts/ci/run-connected-recovery.sh
