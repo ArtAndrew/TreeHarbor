@@ -29,6 +29,8 @@ printf '#!/bin/sh\nexec /usr/bin/docker exec -i -e PGDATABASE -e PGUSER -e PGPAS
 chmod 0700 "$root/$tool"
 sudo -n unshare --net --uts -- /bin/sh -ec '
     /usr/bin/hostname localhost
+    test -z "$(/usr/sbin/ip route show)"
+    test -z "$(/usr/sbin/ip -6 route show default)"
     user=$1
     shift
     exec /usr/sbin/runuser -u "$user" -- /usr/bin/env -i PATH=/usr/bin:/bin LANG=C /usr/bin/python3 -B "$@"

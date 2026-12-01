@@ -87,7 +87,7 @@ jobs:
             --receipt "$RUNNER_TEMP/connected-recovery.json"
       - name: Keep a new native revision when rolling back the package
         run: |
-          bash scripts/ci/run-connected-recovery.sh upgrade "$RUNNER_TEMP/restored" \
+          bash scripts/ci/run-connected-recovery.sh upgrade \
             --binary "$RUNNER_TEMP/candidate/bin/treeharbor" --previous "$RUNNER_TEMP/previous/bin/treeharbor" \
             --receipt "$RUNNER_TEMP/package-upgrade.json"
       - name: Save the Git comparisons and tested binary digest
