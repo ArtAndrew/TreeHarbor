@@ -415,10 +415,25 @@ async fn pull_reports_reject_wrong_scope_and_keep_observed_identity_across_recov
             .await
             .unwrap();
     assert_eq!(read.root().id(), revision);
-    raw.execute("DELETE FROM th_object_pins WHERE holder=(SELECT pin_holder FROM th_github_pulls WHERE pull=$1)", &[&id]).await.unwrap();
+    let delete_error = raw
+        .execute(
+            "DELETE FROM th_object_pins pin USING th_github_pulls p
+             WHERE p.pull=$1 AND (pin.tenant,pin.repository,pin.holder)=(p.tenant,p.repository,p.pin_holder)",
+            &[&id],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        delete_error.code(),
+        Some(&tokio_postgres::error::SqlState::FOREIGN_KEY_VIOLATION)
+    );
+    p.f.db
+        .set_repository_access(&p.f.scope, reader.principal(), &[], "operator")
+        .await
+        .unwrap();
     assert!(matches!(
         p.f.db.finish_source_export(read).await,
-        Err(MetaError::NotFound)
+        Err(MetaError::Forbidden)
     ));
     p.f.db
         .set_repository_access(&p.f.scope, "bridge", &[P::HostRead], "operator")
