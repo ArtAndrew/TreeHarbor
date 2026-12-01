@@ -302,16 +302,27 @@ with tempfile.TemporaryDirectory(prefix='th-import-') as tmp, ExitStack() as pla
         mirror = root/'baseline.git'
         git_env = {k:v for k,v in os.environ.items() if not k.startswith('GIT_')}
         git_env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null')
-        def git(*parts):
-            proc = subprocess.run([GIT, '-c', 'core.hooksPath=/dev/null',
+        def git(*parts, registering=None, observation=None):
+            command = [GIT, '-c', 'core.hooksPath=/dev/null',
                 '-c', 'core.autocrlf=false', '-c', 'core.attributesFile=/dev/null',
                 '-c', 'checkout.workers='+str(args.git_checkout_workers),
-                *map(str, parts)], env=git_env, capture_output=True, timeout=240)
-            if proc.returncode:
-                if os.environ.get('TH_BENCH_DIAGNOSTICS') == '1':
-                    print(proc.stderr.decode(errors='replace')[-1000:], flush=True)
-                raise RuntimeError('Git baseline failed with status '+str(proc.returncode))
-            return proc.stdout
+                *map(str, parts)]
+            for attempt in range(4):
+                proc = subprocess.run(command, env=git_env, capture_output=True, timeout=240)
+                if not proc.returncode:
+                    return proc.stdout
+                # Another lane can expose its own metadata directory just before
+                # commondir exists. Retry only from an untouched destination.
+                transient = re.search(rb'^fatal: failed to read worktrees/[^/\r\n]+/commondir: (Success|No such file or directory)$',
+                                      proc.stderr, re.MULTILINE)
+                if (registering is None or proc.returncode != 128 or not transient or attempt == 3
+                        or os.path.lexists(registering) or (mirror/'worktrees'/registering.name).exists()):
+                    break
+                observation['git_registration_retries'] = attempt + 1
+                time.sleep(0.025 * (attempt + 1))
+            if os.environ.get('TH_BENCH_DIAGNOSTICS') == '1':
+                print(proc.stderr.decode(errors='replace')[-1000:], flush=True)
+            raise RuntimeError('Git baseline failed with status '+str(proc.returncode))
         start = time.perf_counter()
         git('clone', '--mirror', '--no-hardlinks', '--template=', repository, mirror)
         mirror_seconds = time.perf_counter()-start
@@ -420,7 +431,8 @@ with tempfile.TemporaryDirectory(prefix='th-import-') as tmp, ExitStack() as pla
                 destination = git_roots[lane] if git_roots else root
                 path = destination/f'{system}-{wave}-{lane}'
                 if system == 'git-worktree':
-                    git('-C', mirror, 'worktree', 'add', '--detach', path, revision)
+                    git('-C', mirror, 'worktree', 'add', '--detach', path, revision,
+                        registering=path, observation=observation)
                 else:
                     method = '--shared' if system == 'git-shared-clone' else '--no-local'
                     git('clone', method, '--no-checkout', '--template=', mirror, path)
