@@ -1,0 +1,57 @@
+name: Try TreeHarbor
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/try-treeharbor.yml
+      - scripts/ci/inspect-demo-export.sh
+      - scripts/ci/standalone-recovery-host.sh
+      - scripts/ci/install-verified-alpha.sh
+      - scripts/fetch-pinned-release-asset.sh
+      - scripts/install-noble-build-packages.sh
+
+permissions:
+  contents: read
+  attestations: read
+
+jobs:
+  try:
+    name: Run two agents and keep their Git history
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      RELEASE_TAG: v0.1.39-alpha.1
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify the signed Linux package and prepare gVisor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/standalone-recovery-host.sh
+      - name: Run the packaged Standalone example
+        run: |
+          set -euo pipefail
+          install -d -m 0700 "$RUNNER_TEMP/try-treeharbor"
+          binary=$(realpath "$RUNNER_TEMP/package/bin/treeharbor")
+          package=$(dirname "$(dirname "$binary")")
+          # The example creates its private PostgreSQL and agent sockets under /tmp.
+          PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/python3 -B "$package/examples/standalone/run.py" \
+            --treeharbor "$binary" --busybox /bin/busybox --export-dir "$RUNNER_TEMP/try-treeharbor/export"
+      - name: Verify both landings with ordinary Git
+        run: bash scripts/ci/inspect-demo-export.sh "$RUNNER_TEMP/try-treeharbor/export" >> "$GITHUB_STEP_SUMMARY"
+      - name: Downloadable Git history
+        id: result
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: treeharbor-two-agent-result
+          path: |
+            ${{ runner.temp }}/try-treeharbor/export/history.bundle
+            ${{ runner.temp }}/try-treeharbor/export/manifest.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Link to this run's Git export
+        env:
+          ARTIFACT_URL: ${{ steps.result.outputs.artifact-url }}
+        run: printf '\n[Download this run’s Git bundle and manifest](%s)\n' "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"

@@ -5,6 +5,27 @@ queue lands the first change and stops on the second change's conflict. The
 resolved version needs a fresh check and review before it lands. The example
 also restores the result from an ordinary Git export after workspace cleanup.
 
+[Run this example on GitHub Actions](../../README.md#try-it-on-github-actions) to use a hosted machine.
+
+## Inspect a sample without running TreeHarbor
+
+This 2.1 KB Git bundle comes from the signed Linux ARM64 0.1.36 package running the example on November 19, 2026. You can inspect all seven commits with just Git and curl.
+
+```sh
+curl -fLO https://raw.githubusercontent.com/ArtAndrew/TreeHarbor/main/docs/evidence/standalone-two-agent-0.1.36.bundle
+git clone --branch main standalone-two-agent-0.1.36.bundle review
+git -C review diff 'main^1' main -- same.txt
+```
+
+```diff
+-alpha
++alpha + beta
+```
+
+The final commit is `b43a83d81d9e38a325ca34d2261d9341f48d3d0c`. The branch and all its parents are in the bundle. [Signed package that produced the export](https://github.com/ArtAndrew/TreeHarbor/releases/tag/v0.1.36-alpha.1)
+
+## Run on your own Linux host
+
 Use a disposable Linux x86-64 or ARM64 VM with cgroup v2, local Docker configured
 with the `runsc` gVisor runtime, Python 3.11+, static BusyBox, `e2fsprogs` and
 Git for the final export check. Run as a non-root user with local Docker access.

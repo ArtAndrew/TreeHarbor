@@ -1,0 +1,70 @@
+name: Connected demo image
+on:
+  pull_request:
+    paths:
+      - .github/workflows/connected-fixture-image.yml
+      - examples/connected-pr/README.md
+      - scripts/ci/install-verified-alpha.sh
+  workflow_dispatch:
+permissions:
+  contents: read
+  attestations: read
+jobs:
+  build:
+    name: Build the documented image on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    env:
+      RELEASE_TAG: v0.1.39-alpha.1
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install the signed Linux package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/install-verified-alpha.sh "$RELEASE_TAG" "$RUNNER_TEMP/package"
+      - name: Follow the published build instructions
+        run: |
+          TH_BIN="$RUNNER_TEMP/package/bin/treeharbor"
+          TH_EXAMPLE="$RUNNER_TEMP/package/lib/treeharbor/${RELEASE_TAG#v}/examples/connected-pr"
+          awk '
+            /^## Build the reviewed scripted fixture image$/ {section = 1; next}
+            section && /^```sh$/ {copy = 1; next}
+            copy && /^```$/ {exit}
+            copy {print}
+          ' examples/connected-pr/README.md > "$RUNNER_TEMP/build-fixture.sh"
+          test -s "$RUNNER_TEMP/build-fixture.sh"
+          source "$RUNNER_TEMP/build-fixture.sh"
+          cp "$TH_IMAGE_DIR/image-id" "$RUNNER_TEMP/fixture-image-id"
+      - name: Verify the two edits and refusal on an unexpected base
+        run: |
+          baseline="$RUNNER_TEMP/package/lib/treeharbor/${RELEASE_TAG#v}/examples/connected-pr/fixture/baseline.rs"
+          image=$(cat "$RUNNER_TEMP/fixture-image-id")
+          [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]]
+          cd "$RUNNER_TEMP"
+          mkdir -p A/src B/src
+          for task in A B; do cp "$baseline" "$task/src/lib.rs"; done
+          run_agent() {
+            docker run --rm --pull=never --network none --read-only --cap-drop ALL \
+              --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
+              --mount "type=bind,src=$RUNNER_TEMP/$1,dst=/workspace" \
+              --workdir /workspace "$image" /agent "$2"
+          }
+          sed -e 's/^    512$/    1024/' -e 's/^    2048$/    4096/' "$baseline" > expected-A
+          sed -e 's/^    4$/    8/' -e 's/^    2048$/    4096/' "$baseline" > expected-B
+          for task in A B; do
+            run_agent "$task" "$task"
+            cmp "expected-$task" "$task/src/lib.rs"
+          done
+          if run_agent A B >wrong-base.log 2>&1; then
+            echo 'Agent B accepted an already changed file.' >&2
+            exit 1
+          fi
+          grep -F 'unexpected pinned fixture source' wrong-base.log
+          cmp expected-A A/src/lib.rs
+          test ! -e A/src/.treeharbor-preview-edit
