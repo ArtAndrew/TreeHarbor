@@ -226,6 +226,8 @@ def create(s, connection, pg_dump, transfer):
     assert s.value("backup", "verify", "--backup", backup, "--manifest-sha256", digest) == inventory
     write(transfer / "expected.json", {"repository": s.repository, "manifest": digest, "base": base,
           "base_git": parent, "pulls": pulls, "architecture": platform.machine(),
+          "package": run(s.binary, "--version").stdout.decode().strip(),
+          "binary_sha256": hashlib.sha256(s.binary.read_bytes()).hexdigest(),
           "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip()})
     print("Created and verified a cold backup with two distinct edits to limit.txt.")
 
@@ -277,6 +279,7 @@ def restore(s, previous, connection, pg_restore, transfer, receipt_file):
     elapsed = time.monotonic() - began
     assert elapsed < 180
     write(receipt_file, {"source_arch": expected["architecture"], "target_arch": platform.machine(),
+          "source_package": expected["package"], "source_binary_sha256": expected["binary_sha256"],
           "previous_package": run(previous, "--version").stdout.decode().strip(),
           "package": run(new_binary, "--version").stdout.decode().strip(),
           "binary_sha256": hashlib.sha256(new_binary.read_bytes()).hexdigest(),
@@ -360,13 +363,15 @@ def upgrade(s, previous, connection, receipt_file):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("phase", choices=("create", "restore", "upgrade"))
-    parser.add_argument("transfer", type=Path)
+    parser.add_argument("transfer", type=Path, nargs="?")
     parser.add_argument("--binary", required=True, type=Path)
     parser.add_argument("--previous", type=Path)
     parser.add_argument("--database-url-file", required=True, type=Path)
     parser.add_argument("--pg-tool", required=True, type=Path)
     parser.add_argument("--receipt", type=Path)
     args = parser.parse_args()
+    if args.phase != "upgrade" and args.transfer is None:
+        parser.error("create and restore require a handoff directory")
     if args.phase != "create" and (args.previous is None or args.receipt is None):
         parser.error("restore and upgrade require --previous and --receipt")
     os.umask(0o077)
