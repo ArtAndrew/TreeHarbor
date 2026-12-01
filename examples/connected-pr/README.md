@@ -130,10 +130,6 @@ Omit this block to evaluate run/capture only.
 
 ## Build the reviewed scripted fixture image
 
-This optional example needs the pinned Rust compiler with the native Linux musl
-static target/linker. The product CLI is installed from its package; compiling a
-fixture is not a requirement to use your own approved agent image.
-
 For a disposable repository, use the existing
 [small Cargo fixture](../github-queue/seed/) with `src/lib.rs` replaced by
 [fixture/baseline.rs](fixture/baseline.rs), then import its exact commit. The
@@ -141,26 +137,42 @@ scripted program refuses any other file bytes before writing. The project trial
 uses that same source at acceptance-repository commit
 `a91d290d47abeaec32867dd21bb7107bec87ef05`.
 
-On the trusted Linux host, set `TH_BIN` to the verified resolved package executable
-and `TH_EXAMPLE` to this example directory. Build only this reviewed fixture:
+With the signed 0.1.39 Linux package and Docker you can build the demo image
+on AMD64 or ARM64. Set `TH_BIN` and `TH_EXAMPLE` as in the
+[installation guide](../../docs/try-treeharbor.md#1-install-a-signed-linux-package).
+The first build downloads about 350 MB for the compiler. If you already have
+Rust 1.99.1 and the native Linux musl target and linker, set
+`TH_FIXTURE_COMPILER=host` to use them offline. For your own tasks, register
+your own agent image.
 
 ```sh
+set -eu
 TH_TARGET="$(uname -m)-unknown-linux-musl"
 TH_IMAGE_DIR=$(mktemp -d)
-rustc --edition 2024 --target "$TH_TARGET" -O \
-  "$TH_EXAMPLE/fixture/agent.rs" -o "$TH_IMAGE_DIR/agent"
-cp "$(dirname "$TH_BIN")/treeharbor-runtime-init" "$TH_IMAGE_DIR/init"
+if [ "${TH_FIXTURE_COMPILER:-docker}" = host ]; then
+  rustc --edition 2024 --target "$TH_TARGET" -O \
+    "$TH_EXAMPLE/fixture/agent.rs" -o "$TH_IMAGE_DIR/agent"
+else
+  TH_BUILDER=docker.io/library/rust:1.99.1-alpine3.23@sha256:51e1b72c7f236093c084f6e3051239f033fba9e4c0c1430cc2ed479d0a3bd14c
+  docker image inspect "$TH_BUILDER" >/dev/null 2>&1 || docker pull "$TH_BUILDER"
+  docker run --rm --pull=never --network none --user "$(id -u):$(id -g)" \
+    --cap-drop ALL --security-opt no-new-privileges \
+    --mount "type=bind,src=$TH_EXAMPLE/fixture,dst=/src,readonly" \
+    --mount "type=bind,src=$TH_IMAGE_DIR,dst=/out" "$TH_BUILDER" \
+    rustc --edition 2024 --target "$TH_TARGET" -O /src/agent.rs -o /out/agent
+fi
+cp "$(dirname "$(realpath "$TH_BIN")")/treeharbor-runtime-init" "$TH_IMAGE_DIR/init"
 chmod 0555 "$TH_IMAGE_DIR/init" "$TH_IMAGE_DIR/agent"
 docker build --network none --pull=false \
   --iidfile "$TH_IMAGE_DIR/image-id" \
   -f "$TH_EXAMPLE/fixture/Dockerfile" "$TH_IMAGE_DIR"
+cat "$TH_IMAGE_DIR/image-id"
 ```
 
-Pin the resulting `sha256:...` image ID in the registered runtime profile; do not
-use a mutable tag. Register the supported resource/user limits from the runtime
-guide. Each run's argv is `/agent A` or `/agent B`. No network or credentials are
-needed inside these tasks. Keep untrusted repository build scripts inside their
-external runtime; this host compilation example is for the reviewed fixture only.
+Pin the printed `sha256:...` image ID in the runtime profile. The final image
+contains the compiled fixture and the package's runtime init. Register the
+resource and user limits for gVisor from the [runtime guide](../../docs/managed-runs.md).
+Each task runs `/agent A` or `/agent B` without network access or credentials.
 
 Both agents edit `src/lib.rs`. A doubles per-worker memory and the budget; B
 doubles workers and the budget. Each proposal fits the budget by itself, while

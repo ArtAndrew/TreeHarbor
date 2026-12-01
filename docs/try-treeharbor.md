@@ -12,6 +12,8 @@ infrastructure.
 | You want to… | Start with | What you need |
 | --- | --- | --- |
 | Understand the result before installing | [Recorded two-agent trial](demo.md) | A browser; no credentials or installation |
+| Try the two-agent workflow on GitHub | [Run the hosted Standalone example](../README.md#try-it-on-github-actions) | A GitHub fork with Actions enabled |
+| Inspect retained changes on your laptop | [Download a sample Git history](../examples/standalone/README.md#inspect-a-sample-without-running-treeharbor) | Git and curl |
 | Run two tasks and get real draft PRs | Steps below | Linux x86-64/ARM64, GitHub CLI, Git, Python 3.11+, PostgreSQL, GitHub App, Docker/cgroup v2 and gVisor |
 | Keep your existing agent runtime | [Remote task assignment](remote-tasks-v1.md) | Prepared TreeHarbor service and pinned source; your controller supplies execution/isolation |
 | Run two agents in Standalone | [Packaged overlap example](../examples/standalone/README.md) | Signed Linux package, Docker/gVisor, static BusyBox and a local PostgreSQL image |
@@ -22,9 +24,9 @@ and two separately registered volumes. Provision PostgreSQL, Docker, gVisor and
 the GitHub App before running the tasks. The package installs the TreeHarbor
 binaries and ships the example in the verified archive.
 
-The bundled demo uses a small agent image you build with Rust and the native
-Linux musl target and linker. For your own tasks you can use an approved agent
-image. [Build the demo image](../examples/connected-pr/README.md#build-the-reviewed-scripted-fixture-image).
+Build the bundled demo agent with Docker, or use your existing Rust and musl
+toolchain. For your own tasks, supply an approved agent image.
+[Build the demo image](../examples/connected-pr/README.md#build-the-reviewed-scripted-fixture-image).
 
 ## 1. Install a signed Linux package
 
