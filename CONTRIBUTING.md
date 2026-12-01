@@ -44,7 +44,9 @@ creates two agent changes to the same file and records fixture PR observations.
 An ARM64 runner restores the backup, exports each PR, checks both histories with
 Git and reopens the database with the previous version. The same backup also
 round-trips the exact public Git histories of acceptance PRs 14 and 15 as
-imported source. The workflow needs no repository secrets.
+imported source. To include every visible branch and PR, select
+`public_scope: repository` when starting the workflow.
+[Source selection and results](docs/connected-recovery.md#check-public-source-on-github-actions).
 
 ## Contribution rights during initial development
 

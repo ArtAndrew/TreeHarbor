@@ -15,6 +15,28 @@ It did not dispatch host writes or execute managed agents. Unknown post-backup
 mutations, full queue certification, old-node cleanup and unattended production
 recovery remain unverified.
 
+## Check public source on GitHub Actions
+
+Run [Signed Connected recovery](https://github.com/ArtAndrew/TreeHarbor/actions/workflows/connected-recovery.yml)
+with two signed package tags. The default `pinned` selection checks the original
+commits of acceptance PRs 14 and 15. Choose `repository` to include the Git
+commit of every visible branch, the head and base of every PR, and the merge
+commit of each merged PR in the public acceptance repository.
+
+An AMD64 runner reads the public refs, fetches the exact objects and reads the
+refs again. A change between observations fails the run. The signed donor
+imports the selected histories and creates a cold backup. A separate ARM64
+runner restores it and exports each history while the service is offline from
+GitHub. Git checks the objects and compares the head, tree, parents, commit
+graph and complete set of reachable object IDs for each revision.
+
+The run summary reports the counts. Its proof artifact includes
+`public-source-coverage.json` with the observed refs, PR revisions and Git
+graph hashes. Both services run in network isolation. Only the public fetch
+step contacts the acceptance repository. This exercise covers source visible
+at capture time. Restoring a publisher and sending a new PR require the separate
+operator-assisted procedure below.
+
 ## Before upgrading or recovering
 
 Verify the selected package's [signatures and source](release-packaging.md) and

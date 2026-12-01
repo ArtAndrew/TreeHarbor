@@ -13,6 +13,7 @@ import tempfile
 import time
 import uuid
 
+from ci.recovery_sources import PINNED_PULLS, revisions
 
 TENANT = "recovery-ci"
 SOURCE = "limit.txt"
@@ -20,8 +21,6 @@ BASE = b"limit=10\n"
 EDITS = (b"limit=20\n", b"limit=30\n")
 FENCE = ("--authority", "connected", "--epoch", "1")
 PUBLIC_FILE = "treeharbor-repeat-pair.txt"
-PUBLIC_HEADS = {14: "a7ee91202111899a22fa7133005ec4a3aa0ff6b9",
-                15: "ddcd82b1381abb6237b04f435f598926c2bf7b6d"}
 
 
 def uid():
@@ -50,10 +49,14 @@ def graph(directory, revision="refs/heads/main", path=SOURCE):
     head = git(directory, "rev-parse", revision).decode().strip()
     git(directory, "fsck", "--full", "--strict")
     history = sorted(git(directory, "rev-list", "--parents", head).splitlines(keepends=True))
-    return {"head": head, "tree": git(directory, "rev-parse", head + "^{tree}").decode().strip(),
-            "parent": git(directory, "show", "-s", "--format=%P", head).decode().strip(),
-            "history_sha256": hashlib.sha256(b"".join(history)).hexdigest(), "commits": len(history),
-            "file_sha256": hashlib.sha256(git(directory, "show", head + ":" + path)).hexdigest()}
+    objects = sorted(git(directory, "rev-list", "--objects", "--no-object-names", head).splitlines(keepends=True))
+    result = {"head": head, "tree": git(directory, "rev-parse", head + "^{tree}").decode().strip(),
+              "parent": git(directory, "show", "-s", "--format=%P", head).decode().strip(),
+              "history_sha256": hashlib.sha256(b"".join(history)).hexdigest(), "commits": len(history),
+              "objects_sha256": hashlib.sha256(b"".join(objects)).hexdigest(), "objects": len(objects)}
+    if path is not None:
+        result["file_sha256"] = hashlib.sha256(git(directory, "show", head + ":" + path)).hexdigest()
+    return result
 
 
 class Service:
@@ -183,21 +186,24 @@ def record_pull(s, owner, bridge, binding, changeset, snapshot, parent, contents
     return {"pull": pull, "native": ready["revision"], "snapshot": snapshot, "git": expected}
 
 
-def import_public_heads(s, owner, bundle):
+def import_public_sources(s, owner, bundle, inventory):
     repository = s.root / "public.git"
     git(s.root, "clone", "--bare", bundle, repository)
-    history = []
-    for number, head in PUBLIC_HEADS.items():
-        expected = graph(repository, f"refs/heads/pull-{number}", PUBLIC_FILE)
-        assert expected["head"] == head and expected["commits"] == 10
+    sources = {}
+    for head in revisions(inventory):
+        pinned = head in PINNED_PULLS.values()
+        expected = graph(repository, "refs/heads/oid-" + head, PUBLIC_FILE if pinned else None)
+        assert expected["head"] == head
+        if pinned:
+            assert expected["commits"] == 10
         pack = s.root / uid()
         run(s.binary, "git-import", "--bundle", bundle, "--commit", "git:sha1:" + head, "--output", pack)
         imported = s.client(owner, "source-import", *FENCE, "--pack", pack, "--state", s.root / uid())["result"]
-        history.append({"number": number, "revision": imported["revision"], "git": expected})
-    return history
+        sources[head] = {"revision": imported["revision"], "git": expected}
+    return sources
 
 
-def create(s, connection, pg_dump, transfer, public_bundle):
+def create(s, connection, pg_dump, transfer, public_bundle, inventory):
     s.value("init", "--directory", s.root / "state", "--database-url-file", connection, "--backend", "recovery-ci")
     s.admin("migrate")
     s.admin("repository-create", *s.scope, "--authority", "connected")
@@ -233,7 +239,7 @@ def create(s, connection, pg_dump, transfer, public_bundle):
         for i, contents in enumerate(EDITS):
             change, snapshot = submit(s, agents[i][0], runs[i], contents)
             pulls.append(record_pull(s, owner, bridge, binding, change, snapshot, parent, contents, i + 1))
-        public = import_public_heads(s, owner, public_bundle)
+        public = import_public_sources(s, owner, public_bundle, inventory)
     for token_id in [owner_id, bridge_id, *(entry[1] for entry in agents)]:
         s.admin("token-revoke", *s.scope, "--token-id", token_id)
     backup = transfer / "backup"
@@ -245,7 +251,8 @@ def create(s, connection, pg_dump, transfer, public_bundle):
     digest = inventory["manifest_sha256"]
     assert s.value("backup", "verify", "--backup", backup, "--manifest-sha256", digest) == inventory
     write(transfer / "expected.json", {"repository": s.repository, "manifest": digest, "base": base,
-          "base_git": parent, "pulls": pulls, "public_heads": public, "architecture": platform.machine(),
+          "base_git": parent, "pulls": pulls, "public_sources": public, "public_inventory": inventory,
+          "architecture": platform.machine(),
           "package": run(s.binary, "--version").stdout.decode().strip(),
           "binary_sha256": hashlib.sha256(s.binary.read_bytes()).hexdigest(),
           "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip()})
@@ -271,8 +278,7 @@ def restore(s, previous, connection, pg_restore, transfer, receipt_file):
     began = time.monotonic()
     reader, token_id = s.credential("recovery-reader", "human", ["read"], ttl=180)
     try:
-        public_results = []
-        for pull, public in zip(expected["pulls"], expected["public_heads"], strict=True):
+        for pull in expected["pulls"]:
             with s.serving(reader):
                 assert s.client(reader, "repository-info")["result"]["github_reconciliation_required"]
                 receipt = s.request(reader, "pull_status", pull=pull["pull"])
@@ -286,11 +292,19 @@ def restore(s, previous, connection, pg_restore, transfer, receipt_file):
                                 env=s.env, check=False)
                 assert duplicate.returncode and manifest == (pack / "manifest.json").read_bytes()
                 assert s.git_graph(pack) == pull["git"]
+        inventory = expected["public_inventory"]
+        roots = revisions(inventory)
+        assert roots == sorted(expected["public_sources"])
+        public_graphs = {}
+        with s.serving(reader):
+            assert s.client(reader, "repository-info")["result"]["github_reconciliation_required"]
+            for head in roots:
+                public = expected["public_sources"][head]
                 public_pack = s.root / uid()
                 s.client(reader, "source-export", *FENCE, "--revision", public["revision"], "--output", public_pack)
-                recovered = s.git_graph(public_pack, PUBLIC_FILE)
-                assert recovered == public["git"] and recovered["head"] == PUBLIC_HEADS[public["number"]]
-                public_results.append({"number": public["number"], **recovered})
+                recovered = s.git_graph(public_pack, PUBLIC_FILE if head in PINNED_PULLS.values() else None)
+                assert recovered == public["git"] and recovered["head"] == head, head
+                public_graphs[head] = recovered
         # A previous-version service can reopen the upgraded database and export its original base.
         s.binary = previous
         with s.serving(reader):
@@ -304,12 +318,16 @@ def restore(s, previous, connection, pg_restore, transfer, receipt_file):
         reader.unlink()
     elapsed = time.monotonic() - began
     assert elapsed < 180
+    public_results = [{"number": number, **public_graphs[head]} for number, head in PINNED_PULLS.items()]
+    write(receipt_file.with_name("public-source-coverage.json"), {"inventory": inventory, "graphs": public_graphs,
+          "pinned_pulls": PINNED_PULLS, "backup_manifest": digest})
     write(receipt_file, {"source_arch": expected["architecture"], "target_arch": platform.machine(),
           "source_package": expected["package"], "source_binary_sha256": expected["binary_sha256"],
           "previous_package": run(previous, "--version").stdout.decode().strip(),
           "package": run(new_binary, "--version").stdout.decode().strip(),
           "binary_sha256": hashlib.sha256(new_binary.read_bytes()).hexdigest(),
           "backup_manifest": digest, "git_graphs": [p["git"] for p in expected["pulls"]], "public_heads": public_results,
+          "public_source_revisions": len(public_graphs),
           "reader_seconds": round(elapsed, 3), "reader_revoked": True, "external_github": False,
           "service_restarted": True, "rollback_base_git": expected["base_git"]})
     print("Verified both complete Git histories after restart, refused overwrite, reopened with the previous release, and revoked the reader.")
@@ -396,11 +414,12 @@ def main():
     parser.add_argument("--pg-tool", required=True, type=Path)
     parser.add_argument("--receipt", type=Path)
     parser.add_argument("--public-bundle", type=Path)
+    parser.add_argument("--public-inventory", type=Path)
     args = parser.parse_args()
     if args.phase != "upgrade" and args.transfer is None:
         parser.error("create and restore require a handoff directory")
-    if args.phase == "create" and args.public_bundle is None:
-        parser.error("create requires the pinned public Git bundle")
+    if args.phase == "create" and (args.public_bundle is None or args.public_inventory is None):
+        parser.error("create requires the public Git bundle and its source inventory")
     if args.phase != "create" and (args.previous is None or args.receipt is None):
         parser.error("restore and upgrade require --previous and --receipt")
     os.umask(0o077)
@@ -408,7 +427,8 @@ def main():
         repository = json.loads((args.transfer / "expected.json").read_bytes())["repository"] if args.phase == "restore" else uid()
         service = Service(args.binary.resolve(strict=True), Path(work), repository)
         if args.phase == "create":
-            create(service, args.database_url_file, args.pg_tool, args.transfer, args.public_bundle)
+            create(service, args.database_url_file, args.pg_tool, args.transfer, args.public_bundle,
+                   json.loads(args.public_inventory.read_bytes()))
         elif args.phase == "restore":
             restore(service, args.previous.resolve(strict=True), args.database_url_file, args.pg_tool, args.transfer, args.receipt)
         else:
