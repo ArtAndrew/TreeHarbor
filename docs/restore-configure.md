@@ -92,6 +92,10 @@ remain revoked. This command does not reconcile GitHub refs, PRs, queue/check
 attempts or effects occurring after the backup. Keep publishers off until a
 separately controlled reconciliation/reconnection procedure is completed.
 
+From 0.1.38-alpha.1 a fresh repository reader can [export the recorded PR head
+to Git](live-source-export.md#recover-the-recorded-head-of-a-connected-pull-request)
+while the publisher remains fenced.
+
 ### Connected recovery from 0.1.12-alpha.1
 
 The server now enforces the reconnection restriction for repositories recorded by

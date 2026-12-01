@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.38-alpha.1 — recover a recorded GitHub PR with a read-only credential
+
+- `client source-export --retained-pull` retrieves the exact native revision
+  behind an observed PR. It works with a revoked GitHub binding and includes
+  the history needed to recreate the recorded Git head.
+  [Export a retained pull](docs/live-source-export.md#recover-the-recorded-head-of-a-connected-pull-request).
+
 ## 0.1.37-alpha.1 — restore backups using the default PostgreSQL schema
 
 - `backup restore-stage` now handles archives that contain `CREATE SCHEMA public`.

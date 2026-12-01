@@ -31,6 +31,23 @@ pub(super) async fn exercise(
     assert_eq!(result(request(f, &create)), created);
     assert_eq!(created["state"], "requested");
     assert_eq!(created["merge_authorized"], false);
+    let pack_path = f.dir.path().join("retained-pull-pack");
+    let pull_id = id.to_string();
+    let export = [
+        "source-export",
+        "--authority",
+        "connected",
+        "--epoch",
+        "1",
+        "--retained-pull",
+        &pull_id,
+        "--revision",
+        created["native_revision"].as_str().unwrap(),
+        "--output",
+        pack_path.to_str().unwrap(),
+    ];
+    assert!(!f.cli_with_credential(owner, &export).status.success());
+    assert!(!pack_path.exists());
     assert!(!request(f,&json!({"action":"pull_begin","key":"owner-begin","epoch":1,"pull":id.to_string(),"attempt":Uuid::new_v4().to_string()})).status.success());
     f.credential_path = publisher.to_owned();
     let context = result(request(
@@ -160,6 +177,51 @@ pub(super) async fn exercise(
     assert_eq!(observed["merge_authorized"], false);
     assert_eq!(observed["observation"]["token_revoked"], false);
     assert!(state.join("ack-0000.json").is_file());
+    let downloaded = f.cli_with_credential(owner, &export);
+    assert!(
+        downloaded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&downloaded.stdout)
+    );
+    let pack = treeharbor_service::pack::Pack::open(&pack_path).unwrap();
+    assert_eq!(
+        RevisionRef::Native(pack.commit()).to_string(),
+        created["native_revision"].as_str().unwrap()
+    );
+    assert!(!f.cli_with_credential(owner, &export).status.success());
+    let git_output = f.dir.path().join("retained-pull-git");
+    let projected = Command::new(&f.binary)
+        .args(["git-export", "--pack"])
+        .arg(&pack_path)
+        .arg("--output")
+        .arg(&git_output)
+        .output()
+        .unwrap();
+    assert!(
+        projected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&projected.stderr)
+    );
+    let restored = f.dir.path().join("retained-pull.git");
+    git_reference::git(
+        f.dir.path(),
+        &[
+            "clone",
+            "--bare",
+            git_output.join("history.bundle").to_str().unwrap(),
+            restored.to_str().unwrap(),
+        ],
+        b"",
+    );
+    git_reference::git(&restored, &["fsck", "--full", "--strict"], b"");
+    let published = git_reference::git(&restored, &["rev-parse", "refs/heads/main"], b"");
+    assert_eq!(
+        format!(
+            "git:sha1:{}",
+            std::str::from_utf8(&published).unwrap().trim()
+        ),
+        created["target"]["git_revision"].as_str().unwrap()
+    );
     inspections::exercise(f, server, owner, publisher, id).await;
     f.credential_path = publisher.to_owned();
     assert!(

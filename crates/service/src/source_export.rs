@@ -47,6 +47,7 @@ struct Wire {
     authority: String,
     epoch: i64,
     revision: String,
+    retained_pull: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -75,7 +76,10 @@ pub(crate) enum Route {
     FrozenHandoff,
 }
 enum Purpose {
-    Source(ExportFence),
+    Source {
+        fence: ExportFence,
+        retained_pull: Option<Uuid>,
+    },
     Projection {
         epoch: i64,
         projection: Uuid,
@@ -134,7 +138,7 @@ fn projection_request(body: &[u8]) -> Result<(Scope, Purpose)> {
     ))
 }
 
-fn parse(body: &[u8]) -> Result<(Scope, ExportFence)> {
+fn parse(body: &[u8]) -> Result<(Scope, Purpose)> {
     let w: Wire = serde_json::from_slice(body).map_err(|_| fail(400, "invalid_request"))?;
     let repo: Uuid = w
         .repository
@@ -159,12 +163,26 @@ fn parse(body: &[u8]) -> Result<(Scope, ExportFence)> {
         "standalone" => Authority::Standalone,
         _ => return Err(fail(400, "invalid_request")),
     };
+    let retained_pull = w
+        .retained_pull
+        .as_deref()
+        .map(|value| {
+            let id = Uuid::parse_str(value).map_err(|_| fail(400, "invalid_request"))?;
+            if authority != Authority::Connected || id.is_nil() || id.to_string() != value {
+                return Err(fail(400, "invalid_request"));
+            }
+            Ok(id)
+        })
+        .transpose()?;
     Ok((
         Scope::new(w.tenant, repo).map_err(|_| fail(400, "invalid_request"))?,
-        ExportFence {
-            authority,
-            epoch: w.epoch,
-            revision,
+        Purpose::Source {
+            fence: ExportFence {
+                authority,
+                epoch: w.epoch,
+                revision,
+            },
+            retained_pull,
         },
     ))
 }
@@ -294,10 +312,7 @@ pub(crate) async fn export(
     let (scope, purpose) = match route {
         Route::Projection => projection_request(body)?,
         Route::FrozenHandoff => handoff_request(body)?,
-        Route::Source => {
-            let (scope, fence) = parse(body)?;
-            (scope, Purpose::Source(fence))
-        }
+        Route::Source => parse(body)?,
     };
     let mut db = pool
         .get()
@@ -335,7 +350,14 @@ pub(crate) async fn export(
     .await
     .map_err(|_| fail(500, "source_worker_failed"))??;
     let read = match purpose {
-        Purpose::Source(fence) => db.metadata.open_source_export(&auth, fence, 120).await,
+        Purpose::Source {
+            fence,
+            retained_pull,
+        } => {
+            db.metadata
+                .open_selected_source_export(&auth, fence, retained_pull, 120)
+                .await
+        }
         Purpose::Projection { epoch, projection } => {
             db.metadata
                 .open_github_projection_export(&auth, epoch, projection, 120)
@@ -374,6 +396,23 @@ pub(crate) async fn export(
 mod projection_tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn retained_pull_requires_a_connected_authority_and_a_canonical_pull_id() {
+        let pull = Uuid::new_v4();
+        let mut wire = json!({"version":1,"tenant":"test","repository":Uuid::new_v4(),
+            "authority":"connected","epoch":7,"revision":RevisionRef::Native(ObjectId::from_bytes([9;32])).to_string(),
+            "retained_pull":pull});
+        assert!(matches!(parse(&serde_json::to_vec(&wire).unwrap()),
+            Ok((_, Purpose::Source { retained_pull: Some(id), .. })) if id==pull));
+        wire["authority"] = json!("standalone");
+        assert!(parse(&serde_json::to_vec(&wire).unwrap()).is_err());
+        wire["authority"] = json!("connected");
+        for invalid in [Uuid::nil().to_string(), pull.simple().to_string()] {
+            wire["retained_pull"] = json!(invalid);
+            assert!(parse(&serde_json::to_vec(&wire).unwrap()).is_err());
+        }
+    }
+
     #[test]
     fn frozen_export_matches_v1_source_request() {
         let raw = include_bytes!("../tests/fixtures/native-handoff-source-v1.json");

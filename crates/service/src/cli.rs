@@ -548,7 +548,7 @@ enum Agent {
         #[command(subcommand)]
         query: HistoryQuery,
     },
-    /// Download a complete registered native revision from the live service.
+    /// Download a registered native revision or the exact head of a retained Connected PR.
     SourceExport {
         #[arg(long)]
         revision: String,
@@ -556,6 +556,9 @@ enum Agent {
         authority: Mode,
         #[arg(long,value_parser=clap::value_parser!(i64).range(1..))]
         epoch: i64,
+        /// Internal UUID from the observed pull receipt, scoped to this repository.
+        #[arg(long)]
+        retained_pull: Option<Uuid>,
         #[arg(long)]
         output: PathBuf,
     },
@@ -1632,6 +1635,7 @@ pub async fn run(cli: Cli) -> Result<bool> {
                     revision,
                     authority,
                     epoch,
+                    retained_pull,
                     output,
                 } => {
                     let treeharbor_core::RevisionRef::Native(revision) =
@@ -1639,7 +1643,7 @@ pub async fn run(cli: Cli) -> Result<bool> {
                     else {
                         return Err(Error::Config);
                     };
-                    let reply = crate::archive::download(
+                    let reply = crate::archive::download_source(
                         endpoint.local_socket()?,
                         &credential,
                         treeharbor_metadata::exports::ExportFence {
@@ -1647,6 +1651,7 @@ pub async fn run(cli: Cli) -> Result<bool> {
                             epoch,
                             revision,
                         },
+                        retained_pull,
                         &output,
                         Duration::from_millis(timeout_ms),
                     )

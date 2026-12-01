@@ -278,6 +278,22 @@ async fn pull_fences_begin_and_rechecks_eligibility() {
 async fn pull_reports_reject_wrong_scope_and_keep_observed_identity_across_recovery() {
     let mut p = Projection::new().await;
     let (id, _, value) = requested(&mut p).await;
+    let reader = actor(&mut p.f, "recovery-reader", K::Human, &[P::Read]).await;
+    let RevisionRef::Native(revision) = value["native_revision"].as_str().unwrap().parse().unwrap()
+    else {
+        panic!("expected native PR head")
+    };
+    let fence = treeharbor_metadata::exports::ExportFence {
+        authority: Authority::Connected,
+        epoch: 1,
+        revision,
+    };
+    assert!(matches!(
+        p.f.db
+            .open_selected_source_export(&reader, fence, Some(id), 60)
+            .await,
+        Err(MetaError::NotFound)
+    ));
     let attempt = Uuid::new_v4();
     p.f.db
         .begin_github_pull(&p.bridge, &cmd("begin"), id, attempt)
@@ -361,6 +377,49 @@ async fn pull_reports_reject_wrong_scope_and_keep_observed_identity_across_recov
     assert_eq!(observed["cancel_requested"], true);
     assert_eq!(observed["observation"]["token_revoked"], false);
     assert_eq!(observed["merge_authorized"], false);
+    // Publication is already revoked. Source recovery still requires this exact
+    // accepted PR and its own durable pin in the reader's repository.
+    assert!(p.f.db.open_source_export(&reader, fence, 60).await.is_err());
+    assert!(
+        p.f.db
+            .open_selected_source_export(&p.reader, fence, Some(id), 60)
+            .await
+            .is_err()
+    );
+    assert!(
+        p.f.db
+            .open_selected_source_export(&reader, fence, Some(Uuid::new_v4()), 60)
+            .await
+            .is_err()
+    );
+    let wrong = treeharbor_metadata::exports::ExportFence {
+        revision: ObjectId::from_bytes([0; 32]),
+        ..fence
+    };
+    assert!(
+        p.f.db
+            .open_selected_source_export(&reader, wrong, Some(id), 60)
+            .await
+            .is_err()
+    );
+    let stale = treeharbor_metadata::exports::ExportFence { epoch: 2, ..fence };
+    assert!(matches!(
+        p.f.db
+            .open_selected_source_export(&reader, stale, Some(id), 60)
+            .await,
+        Err(MetaError::Fenced)
+    ));
+    let read =
+        p.f.db
+            .open_selected_source_export(&reader, fence, Some(id), 60)
+            .await
+            .unwrap();
+    assert_eq!(read.root().id(), revision);
+    raw.execute("DELETE FROM th_object_pins WHERE holder=(SELECT pin_holder FROM th_github_pulls WHERE pull=$1)", &[&id]).await.unwrap();
+    assert!(matches!(
+        p.f.db.finish_source_export(read).await,
+        Err(MetaError::NotFound)
+    ));
     p.f.db
         .set_repository_access(&p.f.scope, "bridge", &[P::HostRead], "operator")
         .await

@@ -1,4 +1,4 @@
-//! Authenticated complete-source reads from a repository's registered native base.
+//! Authenticated complete-source reads with a repository-scoped retention root.
 use crate::{
     Authority, Error, Metadata, Result, Scope,
     access::{Authorization, Permission, repository_lock},
@@ -29,7 +29,10 @@ enum Fence {
         epoch: i64,
         key: String,
     },
-    Source(ExportFence),
+    Source {
+        fence: ExportFence,
+        retained_pull: Option<Uuid>,
+    },
     GithubProjection {
         epoch: i64,
         projection: Uuid,
@@ -52,8 +55,11 @@ async fn input(
                 crate::github::restore_mappings::source_context(tx, auth, *epoch, key).await?;
             Ok((source.root, source.snapshot, source.holder))
         }
-        Fence::Source(fence) => {
-            let (snapshot, pin) = context(tx, auth, *fence).await?;
+        Fence::Source {
+            fence,
+            retained_pull,
+        } => {
+            let (snapshot, pin) = context(tx, auth, *fence, *retained_pull).await?;
             Ok((fence.revision, snapshot, pin))
         }
         Fence::GithubProjection { epoch, projection } => {
@@ -98,6 +104,7 @@ async fn context(
     tx: &Transaction<'_>,
     auth: &Authorization,
     fence: ExportFence,
+    retained_pull: Option<Uuid>,
 ) -> Result<(ObjectId, String)> {
     if fence.epoch <= 0 {
         return Err(Error::Invalid("export epoch"));
@@ -117,8 +124,24 @@ async fn context(
     {
         return Err(Error::Fenced);
     }
-    let revision = RevisionRef::Native(fence.revision).to_string();
-    let row = tx.query_opt("SELECT snapshot,pin_holder FROM th_bases WHERE tenant=$1 AND repository=$2 AND revision=$3", &[&s.tenant(), &s.repository(), &revision]).await?.ok_or(Error::NotFound)?;
+    let row = if let Some(pull) = retained_pull {
+        if fence.authority != Authority::Connected || pull.is_nil() {
+            return Err(Error::Invalid("retained pull export"));
+        }
+        tx.query_opt(
+            "SELECT v.result_snapshot, p.pin_holder FROM th_github_pulls p
+             JOIN th_github_projections g USING (tenant, repository, binding, epoch, projection, native_commit)
+             JOIN th_change_versions v USING (tenant, repository, changeset, version)
+             JOIN th_object_pins pin ON pin.tenant=p.tenant AND pin.repository=p.repository
+                 AND pin.holder=p.pin_holder AND pin.digest=p.native_commit
+             WHERE p.tenant=$1 AND p.repository=$2 AND p.pull=$3 AND p.epoch=$4
+                 AND p.native_commit=$5 AND p.state='observed' AND p.pull_number IS NOT NULL",
+            &[&s.tenant(), &s.repository(), &pull, &fence.epoch, &fence.revision.as_bytes().as_slice()],
+        ).await?
+    } else {
+        let revision = RevisionRef::Native(fence.revision).to_string();
+        tx.query_opt("SELECT snapshot,pin_holder FROM th_bases WHERE tenant=$1 AND repository=$2 AND revision=$3", &[&s.tenant(), &s.repository(), &revision]).await?
+    }.ok_or(Error::NotFound)?;
     let snapshot = ObjectId::from_bytes(
         row.get::<_, Vec<u8>>(0)
             .try_into()
@@ -152,7 +175,26 @@ impl Metadata {
         fence: ExportFence,
         ttl: i32,
     ) -> Result<SourceExport> {
-        self.open_export(auth, Fence::Source(fence), ttl).await
+        self.open_selected_source_export(auth, fence, None, ttl)
+            .await
+    }
+    /// With a pull ID, read only the exact immutable proposal observed by the host.
+    pub async fn open_selected_source_export(
+        &mut self,
+        auth: &Authorization,
+        fence: ExportFence,
+        retained_pull: Option<Uuid>,
+        ttl: i32,
+    ) -> Result<SourceExport> {
+        self.open_export(
+            auth,
+            Fence::Source {
+                fence,
+                retained_pull,
+            },
+            ttl,
+        )
+        .await
     }
     pub async fn open_github_projection_export(
         &mut self,
