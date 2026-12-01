@@ -246,10 +246,10 @@ def create(s, connection, pg_dump, transfer, public_bundle, inventory):
     journal = s.root / "journal"
     journal.mkdir()
     write(journal / "pulls.json", {"pulls": [pull["pull"] for pull in pulls]})
-    inventory = s.value("backup", "create", "--config", s.config, "--output", backup, "--pg-dump", pg_dump,
-                        "--state", journal, "--writers-stopped")
-    digest = inventory["manifest_sha256"]
-    assert s.value("backup", "verify", "--backup", backup, "--manifest-sha256", digest) == inventory
+    backup_receipt = s.value("backup", "create", "--config", s.config, "--output", backup, "--pg-dump", pg_dump,
+                             "--state", journal, "--writers-stopped")
+    digest = backup_receipt["manifest_sha256"]
+    assert s.value("backup", "verify", "--backup", backup, "--manifest-sha256", digest) == backup_receipt
     write(transfer / "expected.json", {"repository": s.repository, "manifest": digest, "base": base,
           "base_git": parent, "pulls": pulls, "public_sources": public, "public_inventory": inventory,
           "architecture": platform.machine(),
