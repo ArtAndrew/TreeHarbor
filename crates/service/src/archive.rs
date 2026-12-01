@@ -206,11 +206,14 @@ pub async fn download(
     output: &Path,
     timeout: std::time::Duration,
 ) -> crate::Result<crate::client::Reply> {
-    download_inner(socket, credential, Download::Source(fence), output, timeout).await
+    download_source(socket, credential, fence, None, output, timeout).await
 }
 
 enum Download {
-    Source(treeharbor_metadata::exports::ExportFence),
+    Source {
+        fence: treeharbor_metadata::exports::ExportFence,
+        retained_pull: Option<uuid::Uuid>,
+    },
     Projection {
         projection: uuid::Uuid,
         epoch: i64,
@@ -221,6 +224,27 @@ enum Download {
         epoch: i64,
         revision: ObjectId,
     },
+}
+
+pub(crate) async fn download_source(
+    socket: &Path,
+    credential: &crate::client::Credential,
+    fence: treeharbor_metadata::exports::ExportFence,
+    retained_pull: Option<uuid::Uuid>,
+    output: &Path,
+    timeout: std::time::Duration,
+) -> crate::Result<crate::client::Reply> {
+    download_inner(
+        socket,
+        credential,
+        Download::Source {
+            fence,
+            retained_pull,
+        },
+        output,
+        timeout,
+    )
+    .await
 }
 
 pub(crate) async fn download_frozen_handoff(
@@ -298,18 +322,20 @@ async fn download_inner(
             )
             .await?,
         ),
-        Download::Source(fence) => (
-            fence.revision,
-            crate::client::source_export(
-                socket,
-                credential,
-                serde_json::json!({"authority":fence.authority.as_str(),"epoch":fence.epoch,
-            "revision":treeharbor_core::RevisionRef::Native(fence.revision).to_string()}),
-                archive,
-                timeout,
+        Download::Source {
+            fence,
+            retained_pull,
+        } => {
+            let mut fields = serde_json::json!({"authority":fence.authority.as_str(),"epoch":fence.epoch,
+                "revision":treeharbor_core::RevisionRef::Native(fence.revision).to_string()});
+            if let Some(pull) = retained_pull {
+                fields["retained_pull"] = serde_json::json!(pull);
+            }
+            (
+                fence.revision,
+                crate::client::source_export(socket, credential, fields, archive, timeout).await?,
             )
-            .await?,
-        ),
+        }
         Download::Projection {
             projection,
             epoch,

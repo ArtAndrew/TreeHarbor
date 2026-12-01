@@ -1,5 +1,12 @@
 # Implementation status
 
+## 0.1.38-alpha.1 — export observed PR source during recovery
+
+A repository reader can download the exact saved head of an observed Connected
+pull request while the GitHub publisher is offline. The server verifies the
+repository epoch and durable PR pin on each read and at completion.
+[Export and verify the Git commit](live-source-export.md#recover-the-recorded-head-of-a-connected-pull-request).
+
 ## 0.1.37-alpha.1 — recovery with PostgreSQL's default schema
 
 The 0.1.36 ARM64 package verified a Connected backup containing two accepted

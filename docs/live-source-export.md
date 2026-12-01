@@ -49,10 +49,40 @@ exist; inspect it before retrying. An interrupted download can be retried agains
 the same exact revision. Retry starts the transfer again; range resume is not
 implemented. It never silently selects a newer ref.
 
+## Recover the recorded head of a Connected pull request
+
+Starting in 0.1.38-alpha.1, a repository credential with `read` can export the
+head TreeHarbor recorded when it observed a GitHub pull request. This works
+after [restore configuration](restore-configure.md) with the old binding revoked
+and GitHub offline. Start the recovered service with a fresh reader credential.
+The [pull status](github-pulls.md) receipt supplies the internal pull UUID,
+native revision, epoch and expected Git head.
+
+```sh
+TH_PULL=$(jq -er '.result | select(.state=="observed") | .pull' "$TH_PULL_RECEIPT")
+TH_NATIVE=$(jq -er '.result.native_revision' "$TH_PULL_RECEIPT")
+TH_EPOCH=$(jq -er '.result.epoch' "$TH_PULL_RECEIPT")
+TH_HEAD=$(jq -er '.result.target.git_revision' "$TH_PULL_RECEIPT")
+mkdir -m 700 "$TH_PRIVATE/recovered-pr"
+treeharbor client --socket "$TH_SOCKET" --credential-file "$TH_READER" \
+  source-export --authority connected --epoch "$TH_EPOCH" --revision "$TH_NATIVE" \
+  --retained-pull "$TH_PULL" --output "$TH_PRIVATE/recovered-pr/pack"
+treeharbor git-export --pack "$TH_PRIVATE/recovered-pr/pack" --output "$TH_PRIVATE/recovered-pr/git"
+git clone --bare "$TH_PRIVATE/recovered-pr/git/history.bundle" "$TH_PRIVATE/recovered-pr/repo.git"
+git -C "$TH_PRIVATE/recovered-pr/repo.git" fsck --full --strict
+test "git:sha1:$(git -C "$TH_PRIVATE/recovered-pr/repo.git" rev-parse refs/heads/main)" = "$TH_HEAD"
+```
+
+The server checks the current repository and epoch, the recorded PR, its exact
+native head and its durable source pin. A pending or uncertain PR cannot select
+source this way. The bundle preserves the original PR head and its reachable
+parents. GitHub may have changed since that observation. Restore reconciliation
+still applies before a publisher can resume.
+
 ## Access and retention
 
 The request must match the repository's current authority, epoch and active state.
-The root must be a registered native base in that repository, with its scoped
+By default the root must be a registered native base in that repository, with its scoped
 durable pin. Merely possessing an object ID or access to another repository in the
 same tenant does not grant export access. Both imported bases and published native
 integration commits qualify. Not every retained proposal is a registered base.
