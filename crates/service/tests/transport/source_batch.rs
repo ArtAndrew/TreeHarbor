@@ -49,13 +49,12 @@ async fn batch_budget_and_publication_are_atomic_and_replay_survives_restart() {
     let agent = fixture.importer();
     let credential = fixture.credential();
     let mut server = fixture.start().await;
-    let mut frames = [
-        Object::Blob(b"alpha".to_vec()),
-        Object::Blob(b"beta".to_vec()),
-    ]
-    .map(|object| (object.id().unwrap(), object.encode().unwrap()));
+    let mut frames: Vec<_> = (0_u8..128)
+        .map(|n| Object::Blob(vec![n]))
+        .map(|object| (object.id().unwrap(), object.encode().unwrap()))
+        .collect();
     frames.sort_unstable_by_key(|frame| frame.0);
-    let mut body = b"THSB\x01\x00\x02".to_vec();
+    let mut body = b"THSB\x01\x00\x80".to_vec();
     for (_, frame) in &frames {
         body.extend_from_slice(&(frame.len() as u32).to_be_bytes());
         body.extend_from_slice(frame);
@@ -67,7 +66,7 @@ async fn batch_budget_and_publication_are_atomic_and_replay_survives_restart() {
     assert_eq!(counts(&fixture, limited).await, (0, 0));
 
     let upload = Uuid::new_v4();
-    begin(&fixture, upload, 2).await;
+    begin(&fixture, upload, frames.len()).await;
     let (status, _) = put(&fixture, upload, &agent, &body).await;
     assert_eq!(status, 403);
     let (status, _) = put(&fixture, upload, &credential, &body[..body.len() - 1]).await;
@@ -91,7 +90,7 @@ async fn batch_budget_and_publication_are_atomic_and_replay_survives_restart() {
         .unwrap();
     let (status, _) = put(&fixture, upload, &credential, &body).await;
     assert_eq!(status, 500);
-    assert_eq!(counts(&fixture, upload).await, (2, 0));
+    assert_eq!(counts(&fixture, upload).await, (128, 0));
     fixture.sql.batch_execute(
         "DROP TRIGGER fail_batch_publication ON th_source_upload_items; DROP FUNCTION fail_batch_publication()"
     ).await.unwrap();
@@ -101,7 +100,8 @@ async fn batch_budget_and_publication_are_atomic_and_replay_survives_restart() {
     drop(server);
     let server = fixture.start().await;
     let expected = json!({"version":1,"result":{
-        "objects": frames.map(|(id, _)| id.to_string()), "state":"stored"
+        "objects": frames.iter().map(|(id, _)| id.to_string()).collect::<Vec<_>>(), "state":"stored",
+        "max_batch_objects": 128
     }});
     assert_eq!(
         put(&fixture, upload, &credential, &body).await,
@@ -111,7 +111,7 @@ async fn batch_budget_and_publication_are_atomic_and_replay_survives_restart() {
         put(&fixture, upload, &credential, &body).await,
         (200, expected)
     );
-    assert_eq!(counts(&fixture, upload).await, (2, 2));
+    assert_eq!(counts(&fixture, upload).await, (128, 128));
     drop(server);
     fixture.cleanup().await;
 }
