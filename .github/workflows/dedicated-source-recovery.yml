@@ -1,6 +1,13 @@
 name: Dedicated source volume recovery
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Signed TreeHarbor release with dedicated-source-mount support (empty builds this checkout)
+        type: string
+        required: false
+  push:
+    branches: ['test/dedicated-source-fault-gate']
   pull_request:
     paths:
       - .github/workflows/dedicated-source-recovery.yml
@@ -9,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  attestations: read
 
 jobs:
   recover:
@@ -31,11 +39,23 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Install the syscall tracer
+        run: if ! test -x /usr/bin/strace; then sh scripts/install-noble-build-packages.sh strace; fi
       - name: Build the release executable
+        if: inputs.release_tag == ''
         run: |
           rustup toolchain install 1.99.1 --profile minimal --target x86_64-unknown-linux-musl
-          sh scripts/install-noble-build-packages.sh musl-tools cmake strace
+          sh scripts/install-noble-build-packages.sh musl-tools cmake
           cargo +1.99.1 build --release --locked --target x86_64-unknown-linux-musl -p treeharbor-service --bin treeharbor
+          printf 'TEST_BINARY=%s/target/x86_64-unknown-linux-musl/release/treeharbor\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+      - name: Install the signed Linux package
+        if: inputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/ci/install-verified-alpha.sh "$RELEASE_TAG" "$RUNNER_TEMP/package"
+          printf 'TEST_BINARY=%s/package/bin/treeharbor\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Inject a failed name barrier on a disposable ext4 volume and recover
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
@@ -58,7 +78,7 @@ jobs:
           chmod 0700 "$mount"
           printf 'host=/var/run/th-source-replay-pg user=treeharbor_test dbname=treeharbor_test\n' > "$root/database.url"
           python3 scripts/check-dedicated-source-replay.py \
-            --binary target/x86_64-unknown-linux-musl/release/treeharbor --mount "$mount" \
+            --binary "$TEST_BINARY" --mount "$mount" \
             --database-url-file "$root/database.url" --pg-container "$PG_CONTAINER" | tee "$root/result.json"
           jq -r '"Recovered all \(.native_frames_checked) native frames and \(.git_objects) Git objects after killing and restarting the server.",
               "Git fsck and both original commits matched. \(.unacknowledged_blobs_after_failed_name_barrier) blob reservations survived the injected EIO without a receipt."' \
