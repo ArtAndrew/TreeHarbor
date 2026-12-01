@@ -192,6 +192,9 @@ fn packed_connected_capture_preserves_scoped_git_workspace_data() {
         (pack.commit(), pack.snapshot()),
         (plain.commit(), plain.snapshot())
     );
+    for id in [plain.commit(), plain.snapshot()] {
+        assert_eq!(pack.frame(id).unwrap(), plain.frame(id).unwrap());
+    }
     let load = |scope: &WorkspacePackScope| {
         WorkspacePack::load(
             &path,
