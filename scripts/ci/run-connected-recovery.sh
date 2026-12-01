@@ -10,7 +10,9 @@ mkdir "$root/pg"
 chmod 0777 "$root/pg"
 pg="th-dr-${root##*.}"
 cleanup() {
+    docker stop --time=5 "$pg" >/dev/null 2>&1 || true
     docker rm -fv "$pg" >/dev/null 2>&1 || true
+    sudo -n chown "$(id -u):$(id -g)" "$root/pg"
     rm -rf -- "$root"
 }
 trap cleanup EXIT

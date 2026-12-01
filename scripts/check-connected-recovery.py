@@ -147,7 +147,7 @@ def record_pull(s, owner, bridge, binding, changeset, snapshot, parent, contents
     title = f"Change limit for task {number}"
     s.request(owner, "projection_request", binding=binding, projection=projection,
               specification={"changeset": changeset, "version": 1, "title": title, "ttl_seconds": 600})
-    ready = s.projection_command(owner, "prepare", projection, "--key", uid())
+    ready = s.projection_command(owner, "prepare", projection, "--key", uid())["result"]
     assert ready["snapshot"] == snapshot
     pack = s.root / uid()
     s.projection_command(bridge, "export", projection, "--output", pack)
