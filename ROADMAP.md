@@ -6,8 +6,8 @@ The [0.1.39 Linux alpha](https://github.com/ArtAndrew/TreeHarbor/releases/tag/v0
 
 | Milestone | What we will verify before shipping |
 | --- | --- |
-| Resume GitHub publication after recovery | Restore on a second machine and reconcile the saved work with the test GitHub App. Open one real draft PR, interrupt the response and repeat after restart. GitHub must show the same branch and PR number. |
-| First independent Connected install | A platform engineer installs the signed package, runs two agents to two draft PRs, and repeats on a new commit. Record the time to the first PR and fix the first step that requires help. |
+| Connected recovery trial on 0.1.39 | Restore on a second machine and reconcile the saved work with the test GitHub App. Open one real draft PR, interrupt the response and repeat after restart. GitHub must show the same branch and PR number. |
+| Connected pilot patches (0.1.x) and repeat use (alpha.2) | A platform engineer installs the signed package, runs two agents to two draft PRs, and repeats on a new commit. Record the time to the first PR and fix the first step that requires help. |
 | Faster source preparation | Compare a cold import and repeat runs with cached Git worktrees at 4 and 16 concurrent tasks, including a change of base revision. Measure p95 time to first useful read and cost per completed task, including cleanup. Ship improvements demonstrated on that workload. |
 | Standalone pilot and mode transfer | An independent operator resolves two overlapping changes on protected Standalone `main`, restores on a clean host and transfers the repository back to Connected. After interruption only one side may publish. Every published branch and its reachable history must export to Git. |
 
