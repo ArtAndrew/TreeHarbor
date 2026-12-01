@@ -141,12 +141,19 @@ def expect(actual, **fields):
 
 def submit(args, intent):
     state = args.state
-    manifest = load(args.pack / "manifest.json")
+    raw_manifest = (args.pack / "manifest.json").read_bytes()
+    manifest = json.loads(raw_manifest)
     require(manifest["version"] in (2, 4) and manifest["selection"] == "full"
             and manifest["source_revision"] == intent["git_revision"], "wrong Git origin in full pack")
     require(DIGEST.fullmatch(manifest["commit"]) and DIGEST.fullmatch(manifest["snapshot"]),
             "invalid native base or snapshot")
     base, snapshot = "native:" + manifest["commit"], manifest["snapshot"]
+    prefix = f"treeharbor-source-pack\0v{manifest['version']}\0".encode()
+    fingerprint = "sha256:" + hashlib.sha256(prefix + raw_manifest).hexdigest()
+    journal = load(args.import_state)
+    expect(journal, version=1, tenant=intent["tenant"], repository=intent["repository"],
+           authority="connected", epoch=intent["epoch"], commit=manifest["commit"],
+           pack_fingerprint=fingerprint)
     credential_stat = args.credential_file.lstat()
     require(stat.S_ISREG(credential_stat.st_mode) and credential_stat.st_uid == os.getuid()
             and credential_stat.st_mode & 0o077 == 0 and credential_stat.st_size <= 4096,
@@ -222,7 +229,7 @@ def main():
     sub = subs.add_parser("submit")
     for name in ("treeharbor", "socket", "profile-digest"):
         sub.add_argument("--" + name, required=True)
-    for name in ("credential-file", "pack"):
+    for name in ("credential-file", "pack", "import-state"):
         sub.add_argument("--" + name, type=Path, required=True)
     for stage in (prep, cap, sub):
         stage.add_argument("--state", type=Path, required=True)
