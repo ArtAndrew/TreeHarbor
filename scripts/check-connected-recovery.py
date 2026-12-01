@@ -167,14 +167,16 @@ def record_pull(s, owner, bridge, binding, changeset, snapshot, parent, contents
               "prepared_git": head, "remote_revision": head, "outcome": "observed",
               "observed_at_unix_ms": time.time_ns() // 1_000_000, "token_revoked": True}
     assert s.request(bridge, "publication_report", publication=publication, report=report)["state"] == "observed"
-    s.request(owner, "pull_request", pull=pull, specification={"publication": publication, "base": "main",
-              "title": title, "body": "Generated recovery fixture", "draft": True, "previous": None, "ttl_seconds": 600})
+    requested = s.request(owner, "pull_request", pull=pull, specification={"publication": publication, "base": "main",
+                          "title": title, "body": "Generated recovery fixture", "draft": True, "previous": None,
+                          "ttl_seconds": 600})
+    target = requested["target"]
     attempt = uid()
     s.request(bridge, "pull_begin", pull=pull, attempt=attempt)
     observed = {"identity": {"number": number, "node_id": f"PR_fixture_{number}"}, "head_repository": 11,
                 "base_repository": 11, "head_ref": "treeharbor/" + uuid.UUID(branch).hex, "base_ref": "main",
-                "head_revision": head, "base_revision": "git:sha1:" + parent, "title": title,
-                "body": "Generated recovery fixture", "draft": True, "state": "open", "merged": False}
+                "head_revision": head, "base_revision": "git:sha1:" + parent, "title": target["title"],
+                "body": target["body"], "draft": target["draft"], "state": "open", "merged": False}
     report = {"attempt": attempt, "binding": binding, "git_revision": head, "pull": observed,
               "observed_at_unix_ms": time.time_ns() // 1_000_000, "token_revoked": True}
     assert s.request(bridge, "pull_report", pull=pull, report=report)["state"] == "observed"
