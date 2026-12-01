@@ -50,7 +50,7 @@ sudo -n unshare "${network[@]}" --uts -- /bin/sh -ec '
     esac
     case "$2" in
         standalone-donor|standalone-restore)
-            exec /usr/sbin/runuser -u "$user" -- /usr/bin/env -i PATH=/usr/bin:/bin LANG=C \
+            exec /usr/sbin/runuser -u "$user" -- /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG=C \
                 TH_RUNTIME_PG_CONTAINER="$pg" RUNNER_TEMP="$scratch" /usr/bin/python3 -B "$@" ;;
     esac
     exec /usr/sbin/runuser -u "$user" -- /usr/bin/env -i PATH=/usr/bin:/bin LANG=C /usr/bin/python3 -B "$@"
