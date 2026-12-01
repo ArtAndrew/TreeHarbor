@@ -1,0 +1,164 @@
+name: Connected publisher recovery
+on:
+  pull_request:
+    paths:
+      - .github/workflows/connected-publisher-recovery.yml
+      - scripts/check-connected-publisher.py
+      - scripts/ci/publisher-package.sh
+      - scripts/ci/recovery_host.py
+      - scripts/ci/recovery_sources.py
+      - scripts/ci/run-connected-recovery.sh
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Rehearse offline, inspect the live policy, or open one draft PR
+        type: choice
+        options: [rehearse, inspect, publish]
+        default: rehearse
+        required: true
+      binding:
+        description: Public App identity JSON (app_id, client_id, installation_id). Never pass a key here.
+        type: string
+      trial:
+        description: Operator-selected trial UUID for a live operation
+        type: string
+      base:
+        description: Reviewed public main commit for publication
+        type: string
+      policy_digest:
+        description: Exact policy digest reviewed before publication
+        type: string
+permissions:
+  contents: read
+  actions: read
+  attestations: read
+concurrency:
+  group: publisher-recovery-${{ github.event_name == 'pull_request' && github.ref || 'acceptance' }}
+  cancel-in-progress: false
+jobs:
+  donor:
+    name: Back up a publisher with an unsent change
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.backup.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install the signed donor and fetch public source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/ci/publisher-package.sh
+          python3 -B scripts/ci/recovery_sources.py --scope repository --bundle "$RUNNER_TEMP/public.bundle" --manifest "$RUNNER_TEMP/inventory.json"
+      - name: Stop the isolated donor and save its cold backup
+        id: backup
+        env:
+          MODE: ${{ inputs.operation || 'rehearse' }}
+          BINDING: ${{ inputs.binding }}
+          TRIAL: ${{ inputs.trial }}
+        run: |
+          umask 077
+          mkdir "$RUNNER_TEMP/donor"
+          if [[ "$MODE" == rehearse ]]; then
+            BINDING='{"app_id":7,"client_id":"Iv1_offline_fixture","installation_id":9}'
+            TRIAL=$(python3 -c 'import uuid; print(uuid.uuid4())')
+          fi
+          printf '%s\n' "$BINDING" > "$RUNNER_TEMP/binding.json"
+          bash scripts/ci/run-connected-recovery.sh donor "$RUNNER_TEMP/donor" --binary "$RUNNER_TEMP/package/bin/treeharbor" \
+            --trial "$TRIAL" --binding "$RUNNER_TEMP/binding.json" --public-bundle "$RUNNER_TEMP/public.bundle" --public-inventory "$RUNNER_TEMP/inventory.json"
+          tar -cf "$RUNNER_TEMP/publisher-backup.tar" -C "$RUNNER_TEMP/donor" backup expected.json
+          echo "sha256=$(sha256sum "$RUNNER_TEMP/publisher-backup.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Transfer the generated backup
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: publisher-backup-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/publisher-backup.tar
+          if-no-files-found: error
+          retention-days: 1
+  rehearsal:
+    name: Rehearse restore and source preservation offline
+    needs: donor
+    if: github.event_name == 'pull_request' || inputs.operation == 'rehearse'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install the recipient and verify the backup handoff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.donor.outputs.artifact }}
+          BACKUP_SHA256: ${{ needs.donor.outputs.digest }}
+        run: bash scripts/ci/publisher-package.sh
+      - name: Recover the original intent and verify all current source pins
+        run: |
+          bash scripts/ci/run-connected-recovery.sh rehearse "$RUNNER_TEMP/receiver" --binary "$RUNNER_TEMP/package/bin/treeharbor" --receipt "$RUNNER_TEMP/publisher-result.json"
+          jq -r '"Verified \(.verified_source_roots) public source roots. The original effect was never dispatched. The restored repository is fenced."' "$RUNNER_TEMP/publisher-result.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: publisher-rehearsal-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/publisher-result.json
+          if-no-files-found: error
+          retention-days: 14
+  provider:
+    name: Operator-approved GitHub App recovery
+    needs: donor
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'ArtAndrew/TreeHarbor' && github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == 1 && (inputs.operation == 'inspect' || inputs.operation == 'publish')
+    environment: treeharbor-recovery-acceptance
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install the signed recipient and verify the same-run donor
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.donor.outputs.artifact }}
+          BACKUP_SHA256: ${{ needs.donor.outputs.digest }}
+        run: bash scripts/ci/publisher-package.sh
+      - name: Prepare the separately provisioned trial key
+        env:
+          TRIAL_PEM: ${{ secrets.TH_RECOVERY_TRIAL_APP_PEM }}
+        run: |
+          umask 077
+          test -n "$TRIAL_PEM"
+          mkdir "$RUNNER_TEMP/recovery-app"
+          printf '%s\n' "$TRIAL_PEM" > "$RUNNER_TEMP/recovery-app/key.pem"
+      - name: Run the approved operation
+        env:
+          MODE: ${{ inputs.operation }}
+          BASE: ${{ inputs.base }}
+          POLICY: ${{ inputs.policy_digest }}
+        run: |
+          bash scripts/ci/run-connected-recovery.sh "$MODE" "$RUNNER_TEMP/receiver" --binary "$RUNNER_TEMP/package/bin/treeharbor" \
+            --key-file "$RUNNER_TEMP/recovery-app/key.pem" --receipt "$RUNNER_TEMP/publisher-result.json" --policy-digest "$POLICY" --expected-base "$BASE"
+      - name: Remove the trial key from the runner
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/recovery-app/key.pem"
+      - name: Compare the recovered draft with the public repository
+        if: success() && inputs.operation == 'publish'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: python3 -B scripts/check-connected-publisher.py readback --receipt "$RUNNER_TEMP/publisher-result.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Report the live inspection for operator review
+        if: success() && inputs.operation == 'inspect'
+        run: |
+          jq -r '"Current main: `\(.before.branches.main)`. Policy digest: `\(.policy_digest)`. See policy_limitations in the result before approving a draft."' "$RUNNER_TEMP/publisher-result.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain the operation identity and result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: publisher-${{ inputs.operation }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/publisher-intent.json
+            ${{ runner.temp }}/publisher-result.json
+            ${{ runner.temp }}/publisher-public.json
+          if-no-files-found: warn
+          retention-days: 14

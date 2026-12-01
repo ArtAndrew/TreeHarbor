@@ -37,6 +37,38 @@ step contacts the acceptance repository. This exercise covers source visible
 at capture time. Restoring a publisher and sending a new PR require the separate
 operator-assisted procedure below.
 
+### Exercise a replacement publisher
+
+The [publisher recovery workflow](https://github.com/ArtAndrew/TreeHarbor/actions/workflows/connected-publisher-recovery.yml)
+uses signed 0.1.39 packages and the public acceptance repository. A donor agent
+submits a change. TreeHarbor records a branch publication request, then the
+donor stops before dispatch. The donor has no network route or App signing key.
+
+The default `rehearse` operation restores that backup on another runner, pins
+the original change and verifies the native-to-Git mapping for each current
+source revision. Publishing stays fenced. Pull requests run only this rehearsal.
+
+Maintainers can run two additional operations from protected `main`:
+
+- `inspect` uses the test App to check the missing donor branch, observe the
+  host and report the current base, policy digest and inspection limitations.
+- `publish` requires the reviewed base and policy digest. During a controlled
+  write window it admits a fresh binding, exports the original change and
+  submits a new change as one draft PR. It discards the first delivery response,
+  restarts the service and repeats the request using the retained IDs. A final
+  public read checks the branch, PR number, commits and all other visible refs.
+
+Provision `treeharbor-recovery-acceptance` as a GitHub Actions environment
+restricted to the `main` branch, with a reviewer for live operations. The
+environment secret `TH_RECOVERY_TRIAL_APP_PEM` holds a dedicated revocable key
+of a test App installed only on the acceptance repository. Supply only the
+numeric App and installation IDs and public client ID in the `binding` input.
+Before approving publication, review current policy and coordinate writes to
+the fixture. Each live trial has its own UUID. Keep it when inspecting an
+uncertain outcome. Check the saved publication intent and the host before
+authorizing any new run. The workflow leaves its draft open for inspection.
+Remove the environment secret and revoke the trial key at GitHub after use.
+
 ## Before upgrading or recovering
 
 Verify the selected package's [signatures and source](release-packaging.md) and
