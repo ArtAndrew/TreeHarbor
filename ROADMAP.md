@@ -1,33 +1,21 @@
 # Roadmap
 
-The Connected PR Preview is available. The next milestones improve first use and
-repeat tasks while the full source-control platform remains unfinished. Dates are
-not release guarantees. Existing components and synthetic acceptance tests are not
-evidence of adoption or production readiness.
+The [0.1.39 Linux alpha](https://github.com/ArtAndrew/TreeHarbor/releases/tag/v0.1.39-alpha.1) supports GitHub draft PRs in Connected and a native branch and review workflow in experimental Standalone. On GitHub-hosted machines the signed package has recovered [public PR histories](https://github.com/ArtAndrew/TreeHarbor/actions/runs/46708030103) and [a protected Standalone branch](https://github.com/ArtAndrew/TreeHarbor/actions/runs/46720226031) from cold backups.
 
-| Release | User outcome | Release boundary |
-| --- | --- | --- |
-| **v0.1.0-alpha.1 — Connected PR Preview** | Install one documented deployment, run two isolated agents from an exact revision, retain immutable changes and publish real GitHub PRs | One supported Linux/runtime/deployment profile; exact PR identities, safe cleanup/export, tested signed packages and explicit operational limits. GitHub handles checks, review and merge. |
-| **alpha.1.x — pilot fixes** | Complete the same workflow with fewer setup failures and manual interventions | Small patches for observed installation, documentation and workflow defects; do not wait for a new feature milestone to ship a fix. |
-| **alpha.2 — repeatable use** | Run another real task without repeating assisted setup | Address pilot-reported friction in configuration, task status and diagnostics. Verify one agent integration if pilots need it. Choose the exact scope from feedback. |
-| **Later Connected releases — integration and recovery** | Automate a demonstrated integration bottleneck, then recover the advertised deployment | First certify one TreeHarbor-managed queue/check profile if users need it; ship full Connected publication/queue disaster recovery as a separately verified increment. Neither blocks the PR Preview. |
-| **Standalone S2** | Own native history, review, checks and integration without Git/GitHub on the native path | Complete the native lifecycle and fenced migration on the shared Rust core, under the same ELv2. Prioritize after the first Connected usage evidence. |
+## Next releases
 
-Available packages and their exact scope are listed in [signed alpha releases](https://github.com/ArtAndrew/TreeHarbor/releases).
+| Milestone | What we will verify before shipping |
+| --- | --- |
+| Resume GitHub publication after recovery | Restore on a second machine and reconcile the saved work with the test GitHub App. Open one real draft PR, interrupt the response and repeat after restart. GitHub must show the same branch and PR number. |
+| First independent Connected install | A platform engineer installs the signed package, runs two agents to two draft PRs, and repeats on a new commit. Record the time to the first PR and fix the first step that requires help. |
+| Faster source preparation | Compare a cold import and repeat runs with cached Git worktrees at 4 and 16 concurrent tasks, including a change of base revision. Measure p95 time to first useful read and cost per completed task, including cleanup. Ship improvements demonstrated on that workload. |
+| Standalone pilot and mode transfer | An independent operator resolves two overlapping changes on protected Standalone `main`, restores on a clean host and transfers the repository back to Connected. After interruption only one side may publish. Every published branch and its reachable history must export to Git. |
 
-### Next pilot increments
+The first item starts with a live trial of the signed package. If it passes as shipped, we publish the result. A reproducible installation blocker from a pilot takes priority for the next patch. [Recovery procedure](docs/connected-recovery.md#exercise-a-replacement-publisher) · [Two-agent pilot setup](examples/connected-pr/README.md#configure-one-immutable-task-pair) · [Benchmark method](docs/benchmark-preparation.md)
 
-- **First independent install.** Give a platform engineer the signed package
-  and the [two-task setup](examples/connected-pr/README.md#configure-one-immutable-task-pair).
-  Record the time to the first draft PR and any step that needs help. Repeat
-  on a new commit with the same installation.
-- **GitHub queue recovery.** The signed 0.1.35 alpha verified the checked commit
-  for one merged PR and read the same receipt after a service restart.
-  Multi-PR groups and Connected recovery on a different host remain open.
-  [Single-PR trial](docs/demo.md#verify-a-merge-after-restarting-treeharbor).
-- **First import.** Measure the initial disk writes and test one change against
-  cached Git worktrees with four and sixteen parallel tasks. Include a change
-  of base revision, cleanup and repeated tasks in the comparison.
+For regular operation, the remaining work includes verifying GitHub queue groups with multiple PRs and rehearsing signed upgrades, rollback and recovery with an operator in both modes. The existing queue trial covers one PR. [Single-PR trial](docs/demo.md#verify-a-merge-after-restarting-treeharbor)
+
+## Earlier releases
 
 [0.1.22-alpha.1](https://github.com/ArtAndrew/TreeHarbor/releases/tag/v0.1.22-alpha.1)
 preserves native commit IDs when a repository returns to Standalone after new

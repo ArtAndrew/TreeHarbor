@@ -2,7 +2,7 @@
 
 **Self-hosted, Git-compatible workspaces for parallel coding agents.** Run several tasks from the same commit, keep each submitted change after its workspace is gone, and open a GitHub draft pull request for each one. TreeHarbor records the base revision and agent run behind every change.
 
-Built for platform teams running code migrations and maintenance jobs with their own agents. Signed Linux alpha for test repositories.
+Built for platform teams running code migrations and maintenance jobs with their own agents. The [0.1.39 alpha](https://github.com/ArtAndrew/TreeHarbor/releases/tag/v0.1.39-alpha.1) is available for test repositories on Linux AMD64 and ARM64.
 
 [Try the two-agent workflow on Linux](docs/try-treeharbor.md) · [Watch the 36-second demo](docs/demo.md) · [Download the signed Linux alpha](https://github.com/ArtAndrew/TreeHarbor/releases)
 
@@ -14,8 +14,8 @@ In a recorded trial, one task changed memory per worker and the other changed th
 
 ## What works today
 
-- **Connected.** Open a draft PR for each change and use your existing CI and review process. With a GitHub merge queue, an operator can also verify which checked commit landed after restarting TreeHarbor. [Set up two agents](examples/connected-pr/README.md#configure-one-immutable-task-pair) · [Recover a workspace](docs/workspace-new.md#retry-and-recovery) · [Single-PR queue trial](docs/demo.md#verify-a-merge-after-restarting-treeharbor)
-- **Standalone, experimental.** TreeHarbor owns the branch history and merge queue. Run two agents without a GitHub account, resolve their conflict and inspect the result in ordinary Git. A cold backup also preserves the native changes and checks. [Standalone example](examples/standalone/README.md) · [Recover on another host](docs/standalone-host-recovery.md)
+- **Connected.** Send changes to draft PRs and keep your GitHub CI, review and merge queue. A replacement server can export a saved PR's Git history from backup while the publisher is offline. [Set up two agents](examples/connected-pr/README.md#configure-one-immutable-task-pair) · [Restore a PR](docs/connected-recovery.md#check-public-source-on-github-actions) · [Verify a queued merge](docs/demo.md#verify-a-merge-after-restarting-treeharbor)
+- **Standalone, experimental.** TreeHarbor owns branches, checks and the merge queue. In the two-agent demo, both agents edit the same file. A replacement server preserves the resolution and requires a fresh check and approval before landing the next change on protected `main`. [Run the example](examples/standalone/README.md) · [Recovery guide](docs/standalone-host-recovery.md) · [Two-machine test](https://github.com/ArtAndrew/TreeHarbor/actions/runs/46720226031)
 
 In the reference deployment, a node prepares the files and Docker with gVisor runs each task. The Rust service keeps submitted source in the object store and tracks runs in PostgreSQL. A separate publisher holds the GitHub App credentials. [Deployment diagram](docs/connected-pr-preview.md#system-layout) · [Agent controller API](docs/remote-tasks-v1.md) · [Experimental MCP adapter](docs/mcp.md)
 
