@@ -262,6 +262,7 @@ def receiver(h, native, folder, url_file, pg_restore, result):
 
 
 def main():
+    os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('phase', choices=['standalone-donor', 'standalone-restore'])
     p.add_argument('folder', type=Path)
