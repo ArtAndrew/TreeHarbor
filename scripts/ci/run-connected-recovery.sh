@@ -1,0 +1,35 @@
+#!/bin/bash
+set -Eeuo pipefail
+umask 077
+phase=$1
+shift
+case "$phase" in create|upgrade) tool=pg_dump ;; restore) tool=pg_restore ;; *) exit 2 ;; esac
+script=$(cd "$(dirname "$0")/.." && pwd)/check-connected-recovery.py
+root=$(mktemp -d /tmp/thdr-pg.XXXXXXXX)
+mkdir "$root/pg"
+chmod 0777 "$root/pg"
+pg="th-dr-${root##*.}"
+cleanup() {
+    docker rm -fv "$pg" >/dev/null 2>&1 || true
+    rm -rf -- "$root"
+}
+trap cleanup EXIT
+docker run --detach --rm --network none --name "$pg" \
+    --mount "type=bind,source=$root/pg,target=/var/run/postgresql" \
+    -e POSTGRES_USER=treeharbor_test -e POSTGRES_DB=treeharbor_test \
+    -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18.6 -c listen_addresses= -c fsync=on >/dev/null
+for ((i=0; i<120; i++)); do
+    if docker exec "$pg" sh -ec 'test "$(cat /proc/1/comm)" = postgres && pg_isready -q -U treeharbor_test -d treeharbor_test'; then break; fi
+    sleep .25
+done
+test "$i" -lt 120
+printf 'host=%s/pg user=treeharbor_test dbname=treeharbor_test\n' "$root" > "$root/database.url"
+printf '#!/bin/sh\nexec /usr/bin/docker exec -i -e PGDATABASE -e PGUSER -e PGPASSWORD %s %s "$@"\n' \
+    "$pg" "$tool" > "$root/$tool"
+chmod 0700 "$root/$tool"
+sudo -n unshare --net --uts -- /bin/sh -ec '
+    /usr/bin/hostname localhost
+    user=$1
+    shift
+    exec /usr/sbin/runuser -u "$user" -- /usr/bin/env -i PATH=/usr/bin:/bin LANG=C /usr/bin/python3 -B "$@"
+' driver "$(id -un)" "$script" "$phase" "$@" --database-url-file "$root/database.url" --pg-tool "$root/$tool"

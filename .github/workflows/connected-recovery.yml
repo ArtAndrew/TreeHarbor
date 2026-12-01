@@ -1,0 +1,101 @@
+name: Signed Connected recovery
+on:
+  pull_request:
+    paths:
+      - .github/workflows/connected-recovery.yml
+      - scripts/check-connected-recovery.py
+      - scripts/ci/install-verified-alpha.sh
+      - scripts/ci/run-connected-recovery.sh
+  workflow_dispatch:
+    inputs:
+      previous:
+        description: Signed version that writes the backup
+        default: v0.1.37-alpha.1
+        required: true
+        type: string
+      candidate:
+        description: Signed version that restores the backup
+        default: v0.1.38-alpha.1
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+  attestations: read
+env:
+  PREVIOUS_TAG: ${{ inputs.previous || 'v0.1.37-alpha.1' }}
+  CANDIDATE_TAG: ${{ inputs.candidate || 'v0.1.38-alpha.1' }}
+jobs:
+  source:
+    name: Create a Connected backup on AMD64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.backup.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install the signed donor package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/install-verified-alpha.sh "$PREVIOUS_TAG" "$RUNNER_TEMP/previous"
+      - name: Submit two changes, record fixture PRs and stop the source
+        id: backup
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/generated"
+          bash scripts/ci/run-connected-recovery.sh create "$RUNNER_TEMP/generated" --binary "$RUNNER_TEMP/previous/bin/treeharbor"
+          tar -cf "$RUNNER_TEMP/connected-backup.tar" -C "$RUNNER_TEMP/generated" backup expected.json
+          echo "sha256=$(sha256sum "$RUNNER_TEMP/connected-backup.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Hand off the generated backup
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: connected-backup-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/connected-backup.tar
+          if-no-files-found: error
+          retention-days: 1
+  restore:
+    name: Restore and verify both PR histories on ARM64
+    needs: source
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install both signed packages and verify the source handoff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.source.outputs.artifact }}
+          BACKUP_SHA256: ${{ needs.source.outputs.digest }}
+        run: |
+          bash scripts/ci/install-verified-alpha.sh "$PREVIOUS_TAG" "$RUNNER_TEMP/previous"
+          bash scripts/ci/install-verified-alpha.sh "$CANDIDATE_TAG" "$RUNNER_TEMP/candidate"
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$BACKUP_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          cd "$RUNNER_TEMP"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > handoff.zip
+          unzip -p handoff.zip connected-backup.tar > connected-backup.tar
+          printf '%s  connected-backup.tar\n' "$BACKUP_SHA256" | sha256sum --check --strict
+          mkdir -m 700 restored
+          tar -xf connected-backup.tar -C restored
+      - name: Recover both edits, restart the service and reopen with the previous version
+        run: |
+          bash scripts/ci/run-connected-recovery.sh restore "$RUNNER_TEMP/restored" \
+            --binary "$RUNNER_TEMP/candidate/bin/treeharbor" --previous "$RUNNER_TEMP/previous/bin/treeharbor" \
+            --receipt "$RUNNER_TEMP/connected-recovery.json"
+      - name: Keep a new native revision when rolling back the package
+        run: |
+          bash scripts/ci/run-connected-recovery.sh upgrade "$RUNNER_TEMP/restored" \
+            --binary "$RUNNER_TEMP/candidate/bin/treeharbor" --previous "$RUNNER_TEMP/previous/bin/treeharbor" \
+            --receipt "$RUNNER_TEMP/package-upgrade.json"
+      - name: Save the Git comparisons and tested binary digest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: connected-recovery-proof-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/connected-recovery.json
+            ${{ runner.temp }}/package-upgrade.json
+          if-no-files-found: error
+          retention-days: 14
