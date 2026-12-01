@@ -1,0 +1,78 @@
+name: Compare verified packed Git conversion
+on:
+  push:
+    branches: [perf/reuse-validated-packed-file]
+permissions:
+  contents: read
+jobs:
+  convert:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: c3473bbac4d909a48ea8cfc72b330cf5a0d43611
+          path: baseline
+          persist-credentials: false
+      - name: Build optimized binaries
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.99.1 --profile minimal --target aarch64-unknown-linux-musl
+          sh scripts/install-noble-build-packages.sh musl-tools cmake
+          for tree in baseline .; do
+            cargo +1.99.1 build --locked --release --target aarch64-unknown-linux-musl --target-dir "$tree/target" --manifest-path "$tree/Cargo.toml" --bin treeharbor
+          done
+      - name: Time six conversions and verify their full Git exports
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          import hashlib, json, os, shutil, subprocess, tempfile, time
+          from pathlib import Path
+          def output(*cmd):
+              return subprocess.check_output(cmd, timeout=180)
+          def sha(path):
+              return hashlib.sha256(path.read_bytes()).hexdigest()
+          with tempfile.TemporaryDirectory() as tmp:
+              root = Path(tmp)
+              ref = output('python3', 'scripts/create-preparation-fixture.py', root/'repo', '--modules', '64', '--files-per-module', '128').decode().strip()
+              assert ref == 'd2784632f690f8e2a226f0f4e084f7bd9f44bcc1'
+              bundle = root/'source.bundle'
+              output('git', '-C', root/'repo', 'bundle', 'create', bundle, '--all')
+              records = []
+              expected = None
+              for i, label in enumerate(['baseline', 'candidate', 'candidate', 'baseline', 'baseline', 'candidate']):
+                  tree = Path('baseline' if label == 'baseline' else '.')
+                  binary = tree/'target/aarch64-unknown-linux-musl/release/treeharbor'
+                  pack = root/f'pack-{i}'
+                  start = time.monotonic()
+                  raw = output(binary, 'git-import', '--packed', '--bundle', bundle, '--commit', 'git:sha1:'+ref, '--output', pack)
+                  duration = time.monotonic()-start
+                  digests = {name:sha(pack/name) for name in ['manifest.json','frames.bin']}
+                  received = json.loads(raw)
+                  if expected is None:
+                      expected = digests
+                  assert expected == digests
+                  export = root/f'export-{i}'
+                  output(binary, 'git-export', '--pack', pack, '--output', export)
+                  clone = root/f'clone-{i}'
+                  output('git', 'clone', '--bare', export/'history.bundle', clone)
+                  output('git', '-C', clone, 'fsck', '--full', '--strict')
+                  assert output('git','-C',clone,'rev-parse','refs/heads/main').decode().strip() == ref
+                  records.append(dict(label=label, elapsed_seconds=duration, binary_sha256=sha(binary),
+                                      pack=digests, source=output('git','-C',tree,'rev-parse','HEAD').decode().strip()))
+                  for path in [pack,export,clone]:
+                      shutil.rmtree(path)
+              result = dict(scope='local Git bundle to durable verified v4 pack', input=ref, files=8195,
+                            git_export_verified=True, order=records)
+              print(json.dumps(result, indent=2))
+              (Path(os.environ['RUNNER_TEMP'])/'packed-conversion.json').write_text(json.dumps(result,indent=2)+'\n')
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: packed-conversion
+          path: ${{ runner.temp }}/packed-conversion.json
+          if-no-files-found: error
