@@ -22,6 +22,9 @@ permissions:
   contents: read
   actions: read
   attestations: read
+concurrency:
+  group: signed-connected-recovery-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   PREVIOUS_TAG: ${{ inputs.previous || 'v0.1.37-alpha.1' }}
   CANDIDATE_TAG: ${{ inputs.candidate || 'v0.1.38-alpha.1' }}
@@ -41,11 +44,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci/install-verified-alpha.sh "$PREVIOUS_TAG" "$RUNNER_TEMP/previous"
+      - name: Fetch two public acceptance histories by exact commit
+        run: |
+          git init --quiet --bare "$RUNNER_TEMP/public.git"
+          GIT_TERMINAL_PROMPT=0 git -C "$RUNNER_TEMP/public.git" -c credential.helper= fetch --no-tags \
+            https://github.com/TreeHarbor/TreeHarbor-acceptance.git \
+            a7ee91202111899a22fa7133005ec4a3aa0ff6b9:refs/heads/pull-14 \
+            ddcd82b1381abb6237b04f435f598926c2bf7b6d:refs/heads/pull-15
+          git -C "$RUNNER_TEMP/public.git" bundle create "$RUNNER_TEMP/public.bundle" refs/heads/pull-14 refs/heads/pull-15
       - name: Submit two changes, record fixture PRs and stop the source
         id: backup
         run: |
           mkdir -m 700 "$RUNNER_TEMP/generated"
-          bash scripts/ci/run-connected-recovery.sh create "$RUNNER_TEMP/generated" --binary "$RUNNER_TEMP/previous/bin/treeharbor"
+          bash scripts/ci/run-connected-recovery.sh create "$RUNNER_TEMP/generated" \
+            --binary "$RUNNER_TEMP/previous/bin/treeharbor" --public-bundle "$RUNNER_TEMP/public.bundle"
           tar -cf "$RUNNER_TEMP/connected-backup.tar" -C "$RUNNER_TEMP/generated" backup expected.json
           echo "sha256=$(sha256sum "$RUNNER_TEMP/connected-backup.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Hand off the generated backup
