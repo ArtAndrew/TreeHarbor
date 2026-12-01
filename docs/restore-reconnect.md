@@ -34,7 +34,9 @@ Agent credentials cannot record a plan or activate it.
 
 Requires an owner credential with `repository.write`. Prepare a mode-0600 JSON
 file in a mode-0700 directory, with your actual identifiers. Copy the App/client
-and upstream fields from the selected old binding. Use a never-used binding UUID;
+and upstream fields from a revoked binding created in the current Connected epoch.
+An earlier binding still requires review and cannot supply the new publisher.
+Use a never-used binding UUID;
 the new bridge principal must already exist, be enabled and have `host.read` for
 this repository. These commands issue no new credentials or App grants.
 

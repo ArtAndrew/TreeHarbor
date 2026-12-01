@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.39-alpha.1 — recover Connected after a mode transfer
+
+- After a repository returns from Standalone, `github restore-review` can inspect
+  both the former publisher and the publisher from the current Connected epoch.
+  Recovery requires evidence for both before a new publisher can be activated.
+  [Review a restored repository](docs/restore-review.md#after-returning-from-standalone).
+
 ## 0.1.38-alpha.1 — recover a recorded GitHub PR with a read-only credential
 
 - `client source-export --retained-pull` retrieves the exact native revision

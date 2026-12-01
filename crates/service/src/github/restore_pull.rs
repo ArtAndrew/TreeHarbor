@@ -32,7 +32,7 @@ async fn context(o: &Options, c: &Credential) -> Result<RestoreContext> {
     let value=command(&o.socket,c,json!({"action":"restore_context","epoch":o.epoch,"binding":o.binding,"manifest_sha256":o.manifest_sha256})).await?;
     let ctx: RestoreContext =
         serde_json::from_value(value).map_err(|_| Error::RestoreAssessment)?;
-    if ctx.version != 2
+    if ctx.recorded_epoch().is_err()
         || ctx.tenant != c.scope.tenant()
         || ctx.repository != c.scope.repository()
         || ctx.epoch != o.epoch

@@ -37,15 +37,22 @@ pub(super) async fn capture(p: &mut Projection, ctx: &RestoreContext, key: &str)
         token_expires_at: "fixture".into(),
     };
     p.f.db
-        .start_github_restore_inventory(&p.reader, &cmd(key), &spec)
+        .start_github_restore_inventory(
+            &p.reader,
+            &Command {
+                epoch: ctx.epoch,
+                ..cmd(key)
+            },
+            &spec,
+        )
         .await
         .unwrap();
     p.f.db
-        .record_github_restore_inventory_page(&p.reader, 1, key, &page)
+        .record_github_restore_inventory_page(&p.reader, ctx.epoch, key, &page)
         .await
         .unwrap();
     p.f.db
-        .seal_github_restore_inventory(&p.reader, 1, key)
+        .seal_github_restore_inventory(&p.reader, ctx.epoch, key)
         .await
         .unwrap();
 }
@@ -78,7 +85,14 @@ pub(super) async fn verify_base(p: &mut Projection, ctx: &RestoreContext, key: &
         note: "Preserve fixture base".into(),
     };
     p.f.db
-        .record_github_restore_decision(&p.owner, &cmd(key), &d)
+        .record_github_restore_decision(
+            &p.owner,
+            &Command {
+                epoch: ctx.epoch,
+                ..cmd(key)
+            },
+            &d,
+        )
         .await
         .unwrap();
     let RevisionRef::Git(git) = BASE_GIT.parse().unwrap() else {
@@ -94,7 +108,16 @@ pub(super) async fn verify_base(p: &mut Projection, ctx: &RestoreContext, key: &
     )
     .unwrap();
     p.f.db
-        .record_github_restore_mapping(&p.owner, &cmd(&format!("{key}-map")), key, BASE_GIT, &proof)
+        .record_github_restore_mapping(
+            &p.owner,
+            &Command {
+                epoch: ctx.epoch,
+                ..cmd(&format!("{key}-map"))
+            },
+            key,
+            BASE_GIT,
+            &proof,
+        )
         .await
         .unwrap();
 }

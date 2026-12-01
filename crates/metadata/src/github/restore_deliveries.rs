@@ -109,8 +109,9 @@ async fn retained(
     let r = recovery::load(tx, auth.scope(), recovery).await?;
     let a = recovery::attempt(tx, auth.scope(), recovery, provider_id).await?;
     let channel: Uuid = r.get("channel");
+    let binding_epoch = ctx.recorded_epoch()?;
     if r.get::<_, Uuid>("binding") != binding
-        || r.get::<_, i64>("epoch") != epoch
+        || r.get::<_, i64>("epoch") != binding_epoch
         || !ctx
             .recoveries
             .iter()
@@ -121,7 +122,7 @@ async fn retained(
     let s = auth.scope();
     let ch = tx.query_one("SELECT state,epoch,binding FROM th_github_event_channels WHERE tenant=$1 AND repository=$2 AND channel=$3", &[&s.tenant(), &s.repository(), &channel]).await?;
     if ch.get::<_, String>("state") != "revoked"
-        || ch.get::<_, i64>("epoch") != epoch
+        || ch.get::<_, i64>("epoch") != binding_epoch
         || ch.get::<_, Uuid>("binding") != binding
     {
         return Err(Error::HostEventState);

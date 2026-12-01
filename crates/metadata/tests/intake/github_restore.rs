@@ -480,6 +480,16 @@ async fn restore_pull_evidence_is_scoped_fresh_and_never_fabricates_a_publicatio
     cleanup(&p.f.schema).await;
 }
 
+// Model a previously completed round trip in this isolated ledger fixture.
+pub(super) async fn returned_to_connected(p: &Projection) {
+    let scope = &p.f.scope;
+    let changed = connection(&p.f.schema).await.execute(
+        "UPDATE th_repositories SET epoch=3 WHERE tenant=$1 AND repository=$2 AND authority='connected' AND epoch=1",
+        &[&scope.tenant(), &scope.repository()],
+    ).await.unwrap();
+    assert_eq!(changed, 1);
+}
+
 // A durable journal fixture, not evidence of pg_dump/restore or live GitHub recovery.
 pub(super) async fn journal(p: &Projection, manifest: &str, database_override: Option<&str>) {
     let sql = connection(&p.f.schema).await;

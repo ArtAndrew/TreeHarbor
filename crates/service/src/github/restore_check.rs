@@ -39,8 +39,8 @@ async fn context(o: &Options, c: &Credential) -> Result<RestoreCheckContext> {
     let bundle: RestoreCheckContext =
         serde_json::from_value(value).map_err(|_| Error::RestoreAssessment)?;
     let ctx = &bundle.context;
+    let binding_epoch = ctx.recorded_epoch().map_err(|_| Error::RestoreAssessment)?;
     if bundle.version != 1
-        || ctx.version != 2
         || ctx.tenant != c.scope.tenant()
         || ctx.repository != c.scope.repository()
         || ctx.epoch != o.epoch
@@ -52,7 +52,7 @@ async fn context(o: &Options, c: &Credential) -> Result<RestoreCheckContext> {
         || bundle.identity != o.identity()
         || restore_digest(ctx).map_err(|_| Error::RestoreAssessment)? != bundle.context_sha256
         || bundle.target.publication != o.operation
-        || bundle.target.epoch != o.epoch
+        || bundle.target.epoch != binding_epoch
         || !ctx.effects.iter().any(|e| {
             e.kind == treeharbor_metadata::github::RestoreEffectKind::Check && e.id == o.operation
         })

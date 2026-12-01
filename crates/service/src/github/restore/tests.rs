@@ -9,6 +9,7 @@ fn context_fixture() -> RestoreContext {
         tenant: "test".into(),
         repository: Uuid::from_bytes([1; 16]),
         epoch: 1,
+        binding_epoch: None,
         binding: Uuid::from_bytes([2; 16]),
         specification: spec,
         manifest_sha256: "aa".repeat(32),
@@ -76,7 +77,7 @@ fn host_pull(number: u64) -> treeharbor_github::InventoryPull {
 }
 
 #[test]
-fn restore_assessment_requires_v2_and_reports_removal_and_composite_redeliveries() {
+fn restore_assessment_preserves_effects_across_binding_epochs() {
     let vector: Value = serde_json::from_str(include_str!(
         "../../../../metadata/tests/fixtures/restore-context-v2.json"
     ))
@@ -99,6 +100,17 @@ fn restore_assessment_requires_v2_and_reports_removal_and_composite_redeliveries
     changed = c.clone();
     changed.version = 1;
     assert!(assess(&changed, &changed, &inventory()).is_err());
+    let mut historical = c.clone();
+    historical.version = 3;
+    historical.epoch = 3;
+    historical.binding_epoch = Some(1);
+    let assessment = assess(&historical, &historical, &inventory()).unwrap();
+    assert_eq!(assessment["version"], 3);
+    assert_eq!(assessment["findings"], report["findings"]);
+    assert_eq!(assessment["publication_authorized"], false);
+    assert!(assess(&c, &historical, &inventory()).is_err());
+    historical.binding_epoch = Some(3);
+    assert!(assess(&historical, &historical, &inventory()).is_err());
 }
 
 #[test]

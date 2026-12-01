@@ -16,6 +16,14 @@ first. That permanently disabled record is new recovery configuration, not proof
 of a pre-backup connection. This review still requires complete host inventory and
 source preservation for it; zero local effects never bypass those obligations.
 
+## After returning from Standalone
+
+Use the current Connected `--epoch` for every recovery command. A binding from an
+earlier period has a `binding_epoch` in the review. For example, a repository at
+epoch 4 can retain PRs written by a GitHub connection at epoch 1. Capture the host
+inventory for each binding and verify its retained source. A missing inventory
+keeps reconnection blocked even if both bindings point to the same GitHub repository.
+
 ## Inspect
 
 The recovery owner's fresh credential needs `repository.write`. This command

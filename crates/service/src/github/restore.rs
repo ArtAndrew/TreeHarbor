@@ -27,7 +27,7 @@ async fn context(o: &Options, credential: &Credential) -> Result<RestoreContext>
     )
     .await?;
     let c: RestoreContext = serde_json::from_value(value).map_err(|_| Error::RestoreAssessment)?;
-    if c.version != 2
+    if c.recorded_epoch().is_err()
         || c.tenant != credential.scope.tenant()
         || c.repository != credential.scope.repository()
         || c.epoch != o.epoch
@@ -62,7 +62,7 @@ pub(super) fn assess(
     inventory: &RestoreInventory,
 ) -> Result<Value> {
     if before != after
-        || before.version != 2
+        || before.recorded_epoch().is_err()
         || before.reconciliation_complete
         || inventory.version != 1
         || inventory.reconciliation_complete
@@ -198,7 +198,7 @@ pub(super) fn assess(
     let context_digest = restore_digest(before).map_err(|_| Error::RestoreAssessment)?;
     let inventory_digest = restore_digest(inventory).map_err(|_| Error::RestoreAssessment)?;
     Ok(
-        json!({"version":2,"context":before,"context_sha256":context_digest,
+        json!({"version":before.version,"context":before,"context_sha256":context_digest,
         "inventory":inventory,"inventory_sha256":inventory_digest,"findings":findings,
         "unmapped_to_selected_binding":{"heads":unmapped_heads,"pulls":unmapped_pulls},
         "reconciliation_complete":false,"publication_authorized":false}),

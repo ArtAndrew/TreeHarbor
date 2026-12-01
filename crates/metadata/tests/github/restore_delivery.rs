@@ -205,6 +205,23 @@ async fn restore_delivery_compares_signed_inbox_without_settling_old_dispatch() 
                 .unwrap(),
             receipt
         );
+        // A later Connected epoch still reads this capture against its original revoked channel.
+        let advanced = raw
+            .execute(
+                "UPDATE th_repositories SET epoch=3 WHERE tenant=$1 AND repository=$2 AND epoch=1",
+                &[&f.scope.tenant(), &f.scope.repository()],
+            )
+            .await
+            .unwrap();
+        assert_eq!(advanced, 1);
+        let historical = f
+            .db
+            .github_restore_delivery_context(&reader, 3, f.binding, &s.manifest_sha256, id, 700)
+            .await
+            .unwrap();
+        assert_eq!(historical["context"]["binding_epoch"], 1);
+        assert_eq!(historical["expected"], json!(ctx.expected));
+        assert_eq!(historical["publication_authorized"], false);
         f.db.set_repository_access(&f.scope, "bridge", &[P::Read], "operator")
             .await
             .unwrap();
