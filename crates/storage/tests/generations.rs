@@ -67,3 +67,55 @@ fn receipts_bind_durable_bytes_type_edges_tenant_and_backend() {
     assert!(other.get(4, receipt.id()).is_err());
     assert!(store.put(0, &prepared).is_err());
 }
+
+#[test]
+fn failed_batch_keeps_prior_names_and_replays_in_reservation_order() {
+    let root = root();
+    let store = ManagedStore::open(root.path(), TenantId::new("one").unwrap(), "local-1").unwrap();
+    let first = PreparedObject::new(&Object::Blob(b"first".to_vec())).unwrap();
+    let last = PreparedObject::new(&Object::Blob(b"last".to_vec())).unwrap();
+    store.put(2, &last).unwrap();
+    let hex = last.id().hex();
+    let target = root
+        .path()
+        .join("managed-v1/2/objects/one")
+        .join(&hex[..2])
+        .join(&hex[2..]);
+    std::fs::write(&target, b"damaged fixture").unwrap();
+    let extra: Vec<_> = (0..32)
+        .map(|byte| PreparedObject::new(&Object::Blob(vec![byte])).unwrap())
+        .collect();
+    let mut items = vec![(1, &first), (2, &first)];
+    items.extend(extra.iter().map(|object| (1, object)));
+    items.push((2, &last));
+    assert!(store.put_batch(&items).is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), b"damaged fixture");
+    assert_eq!(store.get(1, first.id()).unwrap().id().unwrap(), first.id());
+    std::fs::remove_file(target).unwrap();
+    let workers = std::sync::Barrier::new(2);
+    let replay = || {
+        workers.wait();
+        let receipts = store.put_batch(&items).unwrap();
+        for (receipt, &(generation, object)) in receipts.iter().zip(&items) {
+            assert_eq!(
+                (receipt.generation(), receipt.id()),
+                (generation, object.id())
+            );
+            assert_eq!(
+                store.get(generation, object.id()).unwrap().id().unwrap(),
+                object.id()
+            );
+        }
+        assert_eq!(receipts.len(), items.len());
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(replay);
+        replay();
+    });
+    for generation in [1, 2] {
+        let staging = root
+            .path()
+            .join(format!("managed-v1/{generation}/staging/one"));
+        assert_eq!(std::fs::read_dir(staging).unwrap().count(), 0);
+    }
+}
