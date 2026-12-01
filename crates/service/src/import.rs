@@ -168,6 +168,37 @@ pub(crate) struct UploadFrames<'a> {
     pub purpose: Purpose,
 }
 
+enum BatchReceipt {
+    Stored { next_limit: usize },
+    Unsupported,
+    Rejected,
+}
+
+fn batch_receipt(reply: &Reply, blobs: &[(ObjectId, Vec<u8>)]) -> Result<BatchReceipt> {
+    if !reply.status.is_success() {
+        return Ok(
+            if reply.status.as_u16() == 404 && reply.body["error"]["code"] == "not_found" {
+                BatchReceipt::Unsupported
+            } else {
+                BatchReceipt::Rejected
+            },
+        );
+    }
+    let ids: Vec<_> = blobs.iter().map(|(id, _)| id.to_string()).collect();
+    let result = &reply.body["result"];
+    if reply.body["version"] != 1 || result["objects"] != json!(ids) || result["state"] != "stored"
+    {
+        return Err(Error::Http);
+    }
+    let next_limit = result["max_batch_objects"]
+        .as_u64()
+        .filter(|&n| n >= source_batch::LEGACY_MAX_OBJECTS as u64)
+        .map_or(source_batch::LEGACY_MAX_OBJECTS, |n| {
+            n.min(source_batch::MAX_OBJECTS as u64) as usize
+        });
+    Ok(BatchReceipt::Stored { next_limit })
+}
+
 impl UploadFrames<'_> {
     async fn send_one(&self, id: ObjectId, frame: Vec<u8>) -> Result<Option<Reply>> {
         let reply = match self.purpose {
@@ -209,9 +240,9 @@ impl UploadFrames<'_> {
     async fn flush(
         &self,
         blobs: &mut Vec<(ObjectId, Vec<u8>)>,
-        batch_available: &mut bool,
+        batch_limit: &mut usize,
     ) -> Result<Option<Reply>> {
-        if blobs.len() > 1 && *batch_available {
+        if blobs.len() > 1 && *batch_limit > 1 {
             blobs.sort_unstable_by_key(|frame| frame.0);
             let reply = client::send_source_blobs(
                 self.socket,
@@ -222,23 +253,16 @@ impl UploadFrames<'_> {
                 self.purpose,
             )
             .await?;
-            if reply.status.is_success() {
-                let ids: Vec<_> = blobs.iter().map(|(id, _)| id.to_string()).collect();
-                if reply.body["version"] != 1
-                    || reply.body["result"]["objects"] != json!(ids)
-                    || reply.body["result"]["state"] != "stored"
-                {
-                    return Err(Error::Http);
+            match batch_receipt(&reply, blobs)? {
+                BatchReceipt::Stored { next_limit } => {
+                    *batch_limit = next_limit;
+                    blobs.clear();
+                    return Ok(None);
                 }
-                blobs.clear();
-                return Ok(None);
+                // Only a missing route permits falling back to individual frames.
+                BatchReceipt::Unsupported => *batch_limit = 1,
+                BatchReceipt::Rejected => return Ok(Some(reply)),
             }
-            if reply.status.as_u16() != 404 || reply.body["error"]["code"] != "not_found" {
-                return Ok(Some(reply));
-            }
-            // Old servers have no batch route. A timeout or failure after the
-            // request reached a new server must use the normal import replay.
-            *batch_available = false;
         }
         for (id, frame) in blobs.drain(..) {
             if let Some(rejection) = self.send_one(id, frame).await? {
@@ -254,9 +278,9 @@ impl UploadFrames<'_> {
         store: Arc<impl ObjectStore + Send + Sync + 'static>,
         retained: &BTreeSet<ObjectId>,
     ) -> Result<Option<Reply>> {
-        let mut blobs = Vec::with_capacity(source_batch::MAX_OBJECTS);
+        let mut blobs = Vec::with_capacity(source_batch::LEGACY_MAX_OBJECTS);
         let mut bytes = source_batch::HEADER_BYTES;
-        let mut batch_available = true;
+        let mut batch_limit = source_batch::LEGACY_MAX_OBJECTS;
         for id in ids {
             if retained.contains(&id) {
                 continue;
@@ -273,25 +297,23 @@ impl UploadFrames<'_> {
             .map_err(|_| Error::ImportWorker)?
             .map_err(crate::pack::Error::Object)?;
             let size = source_batch::LENGTH_BYTES + frame.len();
-            if batch_available
+            if batch_limit > 1
                 && is_blob
                 && source_batch::HEADER_BYTES + size <= source_batch::MAX_BYTES
             {
-                if blobs.len() == source_batch::MAX_OBJECTS
-                    || bytes + size > source_batch::MAX_BYTES
-                {
-                    if let Some(rejection) = self.flush(&mut blobs, &mut batch_available).await? {
+                if blobs.len() >= batch_limit || bytes + size > source_batch::MAX_BYTES {
+                    if let Some(rejection) = self.flush(&mut blobs, &mut batch_limit).await? {
                         return Ok(Some(rejection));
                     }
                     bytes = source_batch::HEADER_BYTES;
                 }
-                if batch_available {
+                if batch_limit > 1 {
                     blobs.push((id, frame));
                     bytes += size;
                     continue;
                 }
             } else if !blobs.is_empty() {
-                if let Some(rejection) = self.flush(&mut blobs, &mut batch_available).await? {
+                if let Some(rejection) = self.flush(&mut blobs, &mut batch_limit).await? {
                     return Ok(Some(rejection));
                 }
                 bytes = source_batch::HEADER_BYTES;
@@ -300,7 +322,7 @@ impl UploadFrames<'_> {
                 return Ok(Some(rejection));
             }
         }
-        self.flush(&mut blobs, &mut batch_available).await
+        self.flush(&mut blobs, &mut batch_limit).await
     }
 }
 
@@ -504,5 +526,52 @@ impl Transfer<'_> {
             return Ok(reply);
         }
         self.finish().await
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+    use hyper::StatusCode;
+
+    #[test]
+    fn batch_size_uses_only_validated_receipts_and_preserves_old_server_behavior() {
+        let object = Object::Blob(vec![1]);
+        let id = object.id().unwrap();
+        let frames = vec![(id, object.encode().unwrap())];
+        let mut reply = Reply {
+            status: StatusCode::OK,
+            body: json!({"version":1,"result":{"state":"stored","objects":[id.to_string()]}}),
+        };
+        assert!(matches!(
+            batch_receipt(&reply, &frames),
+            Ok(BatchReceipt::Stored { next_limit: 32 })
+        ));
+        for (hint, expected) in [
+            (json!(128), 128),
+            (json!(64), 64),
+            (json!(256), 128),
+            (json!("128"), 32),
+            (json!(0), 32),
+            (json!(-1), 32),
+        ] {
+            reply.body["result"]["max_batch_objects"] = hint;
+            assert!(
+                matches!(batch_receipt(&reply, &frames), Ok(BatchReceipt::Stored { next_limit }) if next_limit == expected)
+            );
+        }
+        reply.body["result"]["objects"] = json!([]);
+        assert!(matches!(batch_receipt(&reply, &frames), Err(Error::Http)));
+        reply.body = json!({"error":{"code":"not_found"}});
+        reply.status = StatusCode::NOT_FOUND;
+        assert!(matches!(
+            batch_receipt(&reply, &frames),
+            Ok(BatchReceipt::Unsupported)
+        ));
+        reply.status = StatusCode::SERVICE_UNAVAILABLE;
+        assert!(matches!(
+            batch_receipt(&reply, &frames),
+            Ok(BatchReceipt::Rejected)
+        ));
     }
 }
