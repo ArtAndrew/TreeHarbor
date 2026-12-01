@@ -360,5 +360,7 @@ async fn put_blobs(
         .iter()
         .map(|receipt| receipt.id().to_string())
         .collect();
-    Ok(serde_json::json!({"version":1,"result":{"objects":ids,"state":"stored"}}))
+    Ok(
+        serde_json::json!({"version":1,"result":{"objects":ids,"state":"stored","max_batch_objects":source_batch::MAX_OBJECTS}}),
+    )
 }

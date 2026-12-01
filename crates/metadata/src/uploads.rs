@@ -13,7 +13,7 @@ use treeharbor_core::{ObjectId, RevisionRef};
 use treeharbor_storage::{DurableObject, ManagedStore, PreparedObject};
 use uuid::Uuid;
 
-pub const SOURCE_BLOB_BATCH_OBJECTS: usize = 32;
+pub const SOURCE_BLOB_BATCH_OBJECTS: usize = 128;
 
 pub struct UploadLimits {
     pub objects: i64,
