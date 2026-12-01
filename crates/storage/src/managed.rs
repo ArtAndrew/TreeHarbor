@@ -162,7 +162,7 @@ impl ManagedStore {
         volume: &fs::File,
     ) -> Result<Vec<DurableObject>> {
         use std::os::unix::fs::MetadataExt;
-        if !(1..=32).contains(&items.len()) {
+        if !(1..=128).contains(&items.len()) {
             return Err(Error::InvalidObject("source volume batch size"));
         }
         let device = volume.metadata().map_err(io_error)?.dev();

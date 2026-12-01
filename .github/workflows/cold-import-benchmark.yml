@@ -1,8 +1,8 @@
-name: Cold import and four parallel workspaces
+name: Dedicated source volume and four parallel workspaces
 on:
   push:
     branches:
-      - 'bench/cold-import-*'
+      - 'bench/cold-import-dedicated'
   workflow_dispatch:
     inputs:
       baseline:
@@ -39,6 +39,11 @@ jobs:
               --manifest-path "$tree/Cargo.toml" --target-dir "$tree/target" \
               -p treeharbor-service -p treeharbor-runtime --bin treeharbor --bin treeharbor-cow-driver
           done
+          # Each binary comes from its own checkout and target directory.
+          "$GITHUB_WORKSPACE/target/aarch64-unknown-linux-musl/release/treeharbor" serve --help | grep -q -- '--dedicated-source-mount'
+          if "$GITHUB_WORKSPACE/benchmark-baseline/target/aarch64-unknown-linux-musl/release/treeharbor" serve --help | grep -q -- '--dedicated-source-mount'; then exit 1; fi
+          cargo +1.99.1 test --locked --release --target aarch64-unknown-linux-musl \
+            -p treeharbor-storage --test generations
           docker pull postgres:18.6
       - name: Compare baseline and candidate twice on the same host
         run: bash scripts/ci/cold-import-benchmark.sh "$GITHUB_WORKSPACE/benchmark-baseline" "$RUNNER_TEMP/cold-import"

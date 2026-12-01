@@ -44,6 +44,10 @@ parser.add_argument('--cow-driver', type=Path, help=argparse.SUPPRESS)
 parser.add_argument('--cow-shared-node', action='store_true', help=argparse.SUPPRESS)
 parser.add_argument('--cow-source-volume', type=Path, action='append', default=[], help=argparse.SUPPRESS)
 parser.add_argument('--cow-max-images', type=int, help=argparse.SUPPRESS)
+parser.add_argument('--service-object-volume', type=Path,
+                    help='use a fresh ext4 mount for the service object store on both benchmark variants')
+parser.add_argument('--group-source-writeback', action='store_true',
+                    help='opt the candidate into dedicated-volume batch writeback')
 args = parser.parse_args()
 if not 1 <= args.iterations <= 100 or args.git_checkout_workers < 0:
     parser.error('iterations must be 1..100; checkout workers must be nonnegative')
@@ -74,6 +78,12 @@ if source_volumes and (not args.cow_shared_node
     parser.error('provide a distinct dedicated source mount per format on the shared node')
 if args.cow_max_images is not None and (not source_volumes or not 2 <= args.cow_max_images <= 16):
     parser.error('--cow-max-images requires dedicated source volumes and a limit from 2 to 16')
+object_volume = args.service_object_volume.resolve() if args.service_object_volume else None
+if args.group_source_writeback and not object_volume:
+    parser.error('--group-source-writeback requires --service-object-volume')
+if object_volume and (not rotation or args.connected_fixture or not object_volume.is_mount()
+                      or object_volume in volumes + source_volumes):
+    parser.error('the service object mount must be distinct from all workspace and COW source mounts')
 if not re.fullmatch(r'(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})', args.revision):
     parser.error('revision must be a full Git commit ID')
 BIN, OUT = args.binary.resolve(), args.output.resolve()
@@ -140,7 +150,7 @@ with tempfile.TemporaryDirectory(prefix='th-import-') as tmp, ExitStack() as pla
             tenant, repo_id = 'benchmark', str(uuid.uuid4())
             sql(f'CREATE SCHEMA {schema}')
             created = True
-            store = root/'objects'
+            store = (object_volume or root)/'objects'
             store.mkdir(mode=0o700)
             config.write_text(json.dumps({'database_url': URL, 'schema': schema, 'socket': str(socket),
                                          'storage': {'root': str(store), 'backend': 'benchmark-local'}}))
@@ -153,10 +163,15 @@ with tempfile.TemporaryDirectory(prefix='th-import-') as tmp, ExitStack() as pla
             admin('access-set', *scope, '--principal', 'owner', *grants)
             admin('token-issue', *scope, '--principal', 'owner', *grants, '--ttl-seconds', '600', '--output', credential)
             log = (root/'service.log').open('wb')
-            server = subprocess.Popen([str(BIN), 'serve', '--config', str(config)], stdout=log, stderr=log)
+            serve = [str(BIN), 'serve', '--config', str(config)]
+            if args.group_source_writeback:
+                serve.extend(['--dedicated-source-mount', str(object_volume)])
+            server = subprocess.Popen(serve, stdout=log, stderr=log)
             deadline = time.monotonic() + 15
             while not socket.exists():
-                assert server.poll() is None and time.monotonic() < deadline
+                if server.poll() is not None or time.monotonic() >= deadline:
+                    # The operator diagnostic contains no private service configuration.
+                    raise RuntimeError('service did not bind: ' + (root/'service.log').read_text()[-1000:])
                 time.sleep(.05)
         scope = ['--tenant', tenant, '--repository', repo_id]
         repository = args.repository.resolve()
@@ -584,6 +599,9 @@ with tempfile.TemporaryDirectory(prefix='th-import-') as tmp, ExitStack() as pla
                 'CLI/node process startup included; no persistent worker daemon',
                 'read correctness checked; no untrusted code executed',
                 'not a full cost, durability or throughput comparison']}
+        if object_volume:
+            report['service_store'] = {'placement': 'dedicated-ext4',
+                                       'writeback': 'volume' if args.group_source_writeback else 'per-file'}
         if args.cow_driver:
             lower = ({mount / 'source' / 'image' for mount in source_volumes} if source_volumes else
                      {root / f'.treeharbor-cow-{storage}' / 'image' for _, storage, _ in nodes.values()})

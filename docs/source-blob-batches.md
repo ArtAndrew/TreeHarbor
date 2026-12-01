@@ -70,7 +70,7 @@ directory, Linux 5.8 or later, and a private read-write `nodev,nosuid` mount.
 Reserve the whole filesystem for the service, including across mount namespaces.
 The startup check accepts the storage directory and ext4's root-owned `lost+found`.
 
-The service writes up to 32 temporary objects, flushes the filesystem,
+The service writes up to 128 negotiated temporary objects, flushes the filesystem,
 installs their immutable names, then flushes the filesystem again before
 publishing any receipt. The on-disk objects use the ordinary storage format.
 After a writeback or mount-identity error, source uploads stop on that

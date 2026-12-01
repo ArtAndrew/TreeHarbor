@@ -53,6 +53,11 @@ def main(args):
     print("\nGit includes its worktree metadata. TreeHarbor uses file-only workspaces. "
           "Filesystem caches are uncontrolled. Raw reports record cleanup separately. "
           "These timings end before agent execution, CI and pull request publication.")
+    print("\nBoth TreeHarbor variants used a fresh 256 MiB private ext4 volume. "
+          "Baseline used per-file fsync. Candidate combined larger negotiated batches and volume writeback.")
+    for arg in args:
+        info = json.loads(Path(arg).read_text())["service_store"]
+        print(f"- {Path(arg).stem}: ext4 provisioning {info['provision_ns']/1e9:.3f} s, excluded from the table.")
 
 
 if __name__ == "__main__":

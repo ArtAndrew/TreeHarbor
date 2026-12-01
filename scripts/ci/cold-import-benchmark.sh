@@ -95,17 +95,28 @@ for label in baseline-1 candidate-1 candidate-2 baseline-2; do
     run="$root/$label"
     mkdir -m 0700 "$run" "$run/tmp"
     slots=()
-    for name in slot0 slot1 slot2 slot3 source; do
+    object_options=()
+    if [[ $label == candidate-* ]]; then object_options+=(--group-source-writeback); fi
+    for name in slot0 slot1 slot2 slot3 source object-store; do
         path="$run/$name"
         mkdir -m 0700 "$path"
-        truncate -s 128M "$path.ext4"
-        mkfs.ext4 -q -F -m 0 "$path.ext4"
+        size=128M
+        if [[ $name == object-store ]]; then
+            provision_start=$(date +%s%N)
+            size=256M
+        fi
+        truncate -s "$size" "$path.ext4"
+        mkfs.ext4 -q -F -m 0 -N 32768 "$path.ext4"
         volumes+=("$path")
         sudo -n mount -o loop,nodev,nosuid "$path.ext4" "$path"
         sudo -n mount --make-private "$path"
         sudo -n chown "$(id -u):$(id -g)" "$path"
         chmod 0700 "$path"
         if [[ $name == slot* ]]; then slots+=(--workspace-volume "$path"); fi
+        if [[ $name == object-store ]]; then
+            provision_ns=$(( $(date +%s%N) - provision_start ))
+            echo "$label service object volume provisioned in $provision_ns ns"
+        fi
     done
     mkdir -m 0700 "$run/source/source"
     echo "Measuring $label"
@@ -113,9 +124,15 @@ for label in baseline-1 candidate-1 candidate-2 baseline-2; do
         --binary "$tree/$build/treeharbor" --psql "$root/psql" --database-url-file "$root/database.url" \
         --repository "$root/fixture" --revision "$first" --next-revision "$child" --output "$output/$label.json" \
         --concurrency 4 --iterations 6 --seed 721 --git-checkout-workers 2 --volume-limit-bytes 134217728 \
+        --service-object-volume "$run/object-store" "${object_options[@]}" \
         "${slots[@]}" --cow-shared-node --cow-driver "$helper" --cow-max-images 2 --cow-source-volume "$run/source"
     expected=$(jq -er --arg variant "${label%-*}" '.[$variant].binary_sha256' "$output/host.json")
     jq -e --arg expected "$expected" '.binary_sha256 == $expected' "$output/$label.json" >/dev/null
+    writeback=per-file
+    if [[ $label == candidate-* ]]; then writeback=volume; fi
+    jq -e --arg wb "$writeback" '.service_store == {placement:"dedicated-ext4",writeback:$wb}' "$output/$label.json" >/dev/null
+    jq --argjson ns "$provision_ns" '.service_store.provision_ns = $ns' "$output/$label.json" > "$run/saved.json"
+    mv "$run/saved.json" "$output/$label.json"
     python3 "$candidate/scripts/ci/summarize-cold-import.py" "$output/$label.json"
     release_volumes
 done
