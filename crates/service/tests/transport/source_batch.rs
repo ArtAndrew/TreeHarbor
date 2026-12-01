@@ -30,7 +30,23 @@ async fn put(f: &Fixture, upload: Uuid, credential: &Credential, body: &[u8]) ->
         .unwrap()
         .parse()
         .unwrap();
-    let body = serde_json::from_slice(&response[header + 4..]).unwrap();
+    let headers = std::str::from_utf8(&response[..header]).unwrap();
+    let hints: Vec<_> = headers
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(name, _)| name.eq_ignore_ascii_case("x-treeharbor-max-batch-objects"))
+        .map(|(_, value)| value.trim())
+        .collect();
+    let body_bytes = &response[header + 4..];
+    let body: Value = serde_json::from_slice(body_bytes).unwrap();
+    if status == 200 {
+        assert_eq!(hints, ["128"]);
+        let legacy =
+            json!({"version":1,"result":{"objects":body["result"]["objects"],"state":"stored"}});
+        assert_eq!(body_bytes, legacy.to_string().as_bytes());
+    } else {
+        assert!(hints.is_empty());
+    }
     (status, body)
 }
 
@@ -100,8 +116,7 @@ async fn batch_budget_and_publication_are_atomic_and_replay_survives_restart() {
     drop(server);
     let server = fixture.start().await;
     let expected = json!({"version":1,"result":{
-        "objects": frames.iter().map(|(id, _)| id.to_string()).collect::<Vec<_>>(), "state":"stored",
-        "max_batch_objects": 128
+        "objects": frames.iter().map(|(id, _)| id.to_string()).collect::<Vec<_>>(), "state":"stored"
     }});
     assert_eq!(
         put(&fixture, upload, &credential, &body).await,
@@ -110,6 +125,19 @@ async fn batch_budget_and_publication_are_atomic_and_replay_survives_restart() {
     assert_eq!(
         put(&fixture, upload, &credential, &body).await,
         (200, expected)
+    );
+    // A legacy client sends the same v1 request and sees exactly its old JSON receipt.
+    let mut legacy_body = b"THSB\x01\x00\x02".to_vec();
+    for (_, frame) in &frames[..2] {
+        legacy_body.extend_from_slice(&(frame.len() as u32).to_be_bytes());
+        legacy_body.extend_from_slice(frame);
+    }
+    let legacy_receipt = json!({"version":1,"result":{
+        "objects":[frames[0].0.to_string(), frames[1].0.to_string()],"state":"stored"
+    }});
+    assert_eq!(
+        put(&fixture, upload, &credential, &legacy_body).await,
+        (200, legacy_receipt)
     );
     assert_eq!(counts(&fixture, upload).await, (128, 128));
     drop(server);

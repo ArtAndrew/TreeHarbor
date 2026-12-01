@@ -7,6 +7,7 @@ use treeharbor_storage::PreparedObject;
 const MAGIC: &[u8] = b"THSB\x01";
 pub(crate) const HEADER_BYTES: usize = MAGIC.len() + 2;
 pub(crate) const LENGTH_BYTES: usize = 4;
+pub(crate) const LIMIT_HEADER: &str = "x-treeharbor-max-batch-objects";
 pub(crate) const MAX_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const LEGACY_MAX_OBJECTS: usize = 32;
 pub(crate) const MAX_OBJECTS: usize = SOURCE_BLOB_BATCH_OBJECTS;

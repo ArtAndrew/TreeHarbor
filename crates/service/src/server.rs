@@ -434,8 +434,18 @@ async fn handle(
         let Some(backend) = backend else {
             return error(StatusCode::SERVICE_UNAVAILABLE, "storage_not_configured");
         };
+        let batch = route.is_blob_batch();
         return match crate::source::put(request, &credential, route, backend, pool).await {
-            Ok(value) => response(StatusCode::OK, value),
+            Ok(value) => {
+                let mut reply = response(StatusCode::OK, value);
+                if batch {
+                    reply.headers_mut().insert(
+                        crate::source_batch::LIMIT_HEADER,
+                        crate::source_batch::MAX_OBJECTS.into(),
+                    );
+                }
+                reply
+            }
             Err(failure) => error(
                 StatusCode::from_u16(failure.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
                 failure.code,
