@@ -58,8 +58,11 @@ GIT_AUTHOR_DATE='2026-11-10T07:00:00Z' GIT_COMMITTER_DATE='2026-11-10T07:00:00Z'
 child=$(git -C "$root/fixture" rev-parse HEAD)
 test "$child" = 43c4be83b4145f8d1dee7fbd1b6f195162d5162f
 jq -n --arg baseline "$(git -C "$baseline" rev-parse HEAD)" --arg candidate "$(git -C "$candidate" rev-parse HEAD)" \
+    --arg baseline_binary "$(sha256sum "$baseline/$build/treeharbor" | cut -d' ' -f1)" \
+    --arg candidate_binary "$(sha256sum "$candidate/$build/treeharbor" | cut -d' ' -f1)" \
     --arg kernel "$(uname -srmo)" --argjson cpus "$(nproc)" --arg compiler "$(rustc +1.99.1 -V)" \
-    '{baseline:$baseline,candidate:$candidate,kernel:$kernel,available_cpus:$cpus,compiler:$compiler,
+    '{baseline:{commit:$baseline,binary_sha256:$baseline_binary},candidate:{commit:$candidate,binary_sha256:$candidate_binary},
+      kernel:$kernel,available_cpus:$cpus,compiler:$compiler,
       order:["baseline-1","candidate-1","candidate-2","baseline-2"],os_page_cache:"uncontrolled"}' > "$output/host.json"
 
 # Only the Unix socket is exposed. The benchmark creates a new database schema,
@@ -111,6 +114,8 @@ for label in baseline-1 candidate-1 candidate-2 baseline-2; do
         --repository "$root/fixture" --revision "$first" --next-revision "$child" --output "$output/$label.json" \
         --concurrency 4 --iterations 6 --seed 721 --git-checkout-workers 2 --volume-limit-bytes 134217728 \
         "${slots[@]}" --cow-shared-node --cow-driver "$helper" --cow-max-images 2 --cow-source-volume "$run/source"
+    expected=$(jq -er --arg variant "${label%-*}" '.[$variant].binary_sha256' "$output/host.json")
+    jq -e --arg expected "$expected" '.binary_sha256 == $expected' "$output/$label.json" >/dev/null
     python3 "$candidate/scripts/ci/summarize-cold-import.py" "$output/$label.json"
     release_volumes
 done
