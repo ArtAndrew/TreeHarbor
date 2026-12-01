@@ -1,0 +1,58 @@
+{
+  "github": {
+    "run": "https://github.com/ArtAndrew/TreeHarbor/actions/runs/46742007199",
+    "head": "f3fc38478088531de3362d938c0b6c94a28074d7",
+    "attempt": 1,
+    "artifact": 15538082033,
+    "sha256": "sha256:63037ae0fe96bc961222abd31909966bc224327fe1a19014a62a973e8f4a10b2"
+  },
+  "result": {
+    "version": 1,
+    "binary": "treeharbor 0.1.39-alpha.1",
+    "fixture_files": 1537,
+    "selected_path": "shared.txt",
+    "pinned_git_head": "fce9ef27090fabafb05ec59924b42c7d912dc99f",
+    "targeted_git_controls": {
+      "before": {
+        "both_writes_seconds": 0.036588,
+        "both_git_refs_saved_seconds": 0.050753
+      },
+      "after": {
+        "both_writes_seconds": 0.036051,
+        "both_git_refs_saved_seconds": 0.047315
+      }
+    },
+    "both_edits_before_native_base_registered": true,
+    "native_bases_observed_after_both_writes": 0,
+    "elapsed_seconds": {
+      "checkout_ready": 0.054068,
+      "write_a": 0.087674,
+      "write_b": 0.087144,
+      "both_edits_captured": 0.184563,
+      "bundle_and_conversion_done": 0.414897,
+      "source_import_receipt": 1.885793,
+      "both_changes_saved_and_closed": 2.163869,
+      "retry_and_negative_check_done": 3.227076
+    },
+    "projection_export_and_verification_duration_seconds": 2.967739,
+    "elapsed_including_negative_check_seconds": 6.194815,
+    "other_commit_with_same_selected_bytes_rejected": true,
+    "mismatched_import_journal_rejected": true,
+    "changes": [
+      {
+        "lane": "a",
+        "changeset": "b3043d7c-becd-4e60-ba80-899fa69de99b",
+        "projected_git": "d8c34c531838fbb661dc4052332b72a19d60e5ce",
+        "original_git": "fce9ef27090fabafb05ec59924b42c7d912dc99f",
+        "files_and_history_git_fsck": true
+      },
+      {
+        "lane": "b",
+        "changeset": "8bc0eec8-d4f2-45e1-98cd-f08ac3911696",
+        "projected_git": "af4c623a9161f860700a0f9c966109e6bcf374ed",
+        "original_git": "fce9ef27090fabafb05ec59924b42c7d912dc99f",
+        "files_and_history_git_fsck": true
+      }
+    ]
+  }
+}

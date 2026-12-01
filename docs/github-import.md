@@ -61,7 +61,7 @@ treeharbor client --socket /absolute/private/service.sock \
   github --request /absolute/private/import-request.json
 
 mkdir -m 700 /absolute/private/import-1
-treeharbor github import --config /absolute/private/github-app.json \
+treeharbor github import --packed --config /absolute/private/github-app.json \
   --socket /absolute/private/service.sock \
   --credential-file /absolute/private/bridge.json \
   --import 11111111-1111-4111-8111-111111111111 --epoch 1 \
@@ -74,10 +74,10 @@ and the converted native pack. It contains source code and must be protected lik
 the repository. No App key or token is persisted there. After successful completion
 the server holds the accepted source graph independently of these local files.
 
-For a new import, `treeharbor github import --packed` writes the native frames
-to one file in the bridge's private state directory. Use a bridge that can
-read [source pack v4](git-import.md#packed-local-git-import-manifest-v4) for subsequent retries. If that directory
-already has a completed pack, the bridge reads it in its original layout.
+The example uses `--packed` to write the native frames to one file on the
+bridge. Use version 0.1.31 or later on every bridge that may resume this import.
+If the directory already has a completed pack, the bridge reads its original
+layout. [Packed source format](git-import.md#packed-local-git-import-manifest-v4)
 Both layouts produce the same native revision and use the same upload API.
 Omit the flag when an older bridge needs to reopen the directory.
 

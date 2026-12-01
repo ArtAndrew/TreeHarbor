@@ -1,5 +1,13 @@
 # Implementation status
 
+## 0.1.40-alpha.1 — cold source imports
+
+Cold imports can group more small blobs per local request and overlap durable
+file syncs. Packed conversion now verifies the graph once during capture and
+checks the published file identities. Opening the finished pack independently
+still verifies every frame. [Source upload protocol](source-blob-batches.md)
+· [Packed Git import](git-import.md#packed-local-git-import-manifest-v4).
+
 ## 0.1.39-alpha.1 — review past GitHub bindings after returning to Connected
 
 Restore review covers operations from earlier GitHub connections after a round trip

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.40-alpha.1 — reduce cold source import time
+
+- An [experimental controller example](examples/early-checkout/README.md)
+  lets two single-file jobs start from a pinned local Git commit while its
+  history imports. Each becomes a separate ChangeSet after the base is verified.
+- The local importer and GitHub bridge can send up to 128 small blobs in one
+  request when the service advertises support. The local object store overlaps
+  durable file writes within each batch. Existing clients, journals and stored
+  objects work with the same API. [Source upload protocol](docs/source-blob-batches.md).
+- Packed Git conversion keeps the verified data file open when publishing the
+  pack. Both import guides use the packed layout for new installations.
+  [Import a Git history](docs/git-import.md).
+
 ## 0.1.39-alpha.1 — recover Connected after a mode transfer
 
 - After a repository returns from Standalone, `github restore-review` can inspect

@@ -148,6 +148,16 @@ PostgreSQL, Docker/gVisor, bounded volumes and host access are separate prerequi
 Removing the CLI symlink and that version directory uninstalls the package; retain
 repository state and backups separately.
 
+### Upgrade from 0.1.39-alpha.1
+
+Install 0.1.40 beside the earlier package. Stop the service and its bridges before
+switching binaries. These versions share schema 035, the local object layout
+and the import journal format. New clients start with 32 blobs per request.
+A newer service can advertise a larger batch after verifying the first one.
+Existing clients continue to send their original batch size. A restarted import
+negotiates the size again, including after a rollback to 0.1.39.
+[Import protocol](source-blob-batches.md).
+
 ### Upgrade from 0.1.38-alpha.1
 
 Install 0.1.39 beside the previous package and stop the active service and bridges

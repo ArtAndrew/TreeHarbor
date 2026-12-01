@@ -1,0 +1,74 @@
+{
+  "scope": "local Git bundle to durable verified v4 pack",
+  "input": "d2784632f690f8e2a226f0f4e084f7bd9f44bcc1",
+  "files": 8195,
+  "git_export_verified": true,
+  "order": [
+    {
+      "label": "baseline",
+      "elapsed_seconds": 1.2159588630000826,
+      "binary_sha256": "603f5d30e076b23c776e1c0736ea8bc97b3118af834df3888fa15ab8785958c8",
+      "pack": {
+        "manifest.json": "337b6fd54221b5b8abc4f559316bda49f924469644fd3ea083ee41b1a8bb8660",
+        "frames.bin": "317253516ec8ee2c6e23bf8187479cd5e80885a85671b7ad18c8d2adffefc3cf"
+      },
+      "source": "c3473bbac4d909a48ea8cfc72b330cf5a0d43611"
+    },
+    {
+      "label": "candidate",
+      "elapsed_seconds": 1.0967951779999794,
+      "binary_sha256": "959075dbfbbae28c55b43cc3ccc2cad9a6db78551b94dc8a774b6e23e8925bdc",
+      "pack": {
+        "manifest.json": "337b6fd54221b5b8abc4f559316bda49f924469644fd3ea083ee41b1a8bb8660",
+        "frames.bin": "317253516ec8ee2c6e23bf8187479cd5e80885a85671b7ad18c8d2adffefc3cf"
+      },
+      "source": "c3170cec760826f0e4acfdc61b59a852a1ee39f9"
+    },
+    {
+      "label": "candidate",
+      "elapsed_seconds": 1.1086826719999863,
+      "binary_sha256": "959075dbfbbae28c55b43cc3ccc2cad9a6db78551b94dc8a774b6e23e8925bdc",
+      "pack": {
+        "manifest.json": "337b6fd54221b5b8abc4f559316bda49f924469644fd3ea083ee41b1a8bb8660",
+        "frames.bin": "317253516ec8ee2c6e23bf8187479cd5e80885a85671b7ad18c8d2adffefc3cf"
+      },
+      "source": "c3170cec760826f0e4acfdc61b59a852a1ee39f9"
+    },
+    {
+      "label": "baseline",
+      "elapsed_seconds": 1.1857633529999703,
+      "binary_sha256": "603f5d30e076b23c776e1c0736ea8bc97b3118af834df3888fa15ab8785958c8",
+      "pack": {
+        "manifest.json": "337b6fd54221b5b8abc4f559316bda49f924469644fd3ea083ee41b1a8bb8660",
+        "frames.bin": "317253516ec8ee2c6e23bf8187479cd5e80885a85671b7ad18c8d2adffefc3cf"
+      },
+      "source": "c3473bbac4d909a48ea8cfc72b330cf5a0d43611"
+    },
+    {
+      "label": "baseline",
+      "elapsed_seconds": 1.1848472000000356,
+      "binary_sha256": "603f5d30e076b23c776e1c0736ea8bc97b3118af834df3888fa15ab8785958c8",
+      "pack": {
+        "manifest.json": "337b6fd54221b5b8abc4f559316bda49f924469644fd3ea083ee41b1a8bb8660",
+        "frames.bin": "317253516ec8ee2c6e23bf8187479cd5e80885a85671b7ad18c8d2adffefc3cf"
+      },
+      "source": "c3473bbac4d909a48ea8cfc72b330cf5a0d43611"
+    },
+    {
+      "label": "candidate",
+      "elapsed_seconds": 1.0922483360000115,
+      "binary_sha256": "959075dbfbbae28c55b43cc3ccc2cad9a6db78551b94dc8a774b6e23e8925bdc",
+      "pack": {
+        "manifest.json": "337b6fd54221b5b8abc4f559316bda49f924469644fd3ea083ee41b1a8bb8660",
+        "frames.bin": "317253516ec8ee2c6e23bf8187479cd5e80885a85671b7ad18c8d2adffefc3cf"
+      },
+      "source": "c3170cec760826f0e4acfdc61b59a852a1ee39f9"
+    }
+  ],
+  "github": {
+    "url": "https://github.com/ArtAndrew/TreeHarbor/actions/runs/46738535606",
+    "head": "c3170cec760826f0e4acfdc61b59a852a1ee39f9",
+    "artifact": 15537073186,
+    "sha256": "sha256:c1fbc7b0783e27ae8c5afdcbd03108d45cf84105c3561ecc5d7aeb6ecc7624fa"
+  }
+}

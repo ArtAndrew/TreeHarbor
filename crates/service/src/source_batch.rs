@@ -7,7 +7,9 @@ use treeharbor_storage::PreparedObject;
 const MAGIC: &[u8] = b"THSB\x01";
 pub(crate) const HEADER_BYTES: usize = MAGIC.len() + 2;
 pub(crate) const LENGTH_BYTES: usize = 4;
+pub(crate) const LIMIT_HEADER: &str = "x-treeharbor-max-batch-objects";
 pub(crate) const MAX_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const LEGACY_MAX_OBJECTS: usize = 32;
 pub(crate) const MAX_OBJECTS: usize = SOURCE_BLOB_BATCH_OBJECTS;
 
 pub(crate) fn encode(frames: &[(ObjectId, Vec<u8>)]) -> Result<Vec<u8>> {
@@ -70,6 +72,37 @@ pub(crate) fn decode(raw: &[u8]) -> Option<Vec<PreparedObject>> {
 mod tests {
     use super::*;
     use treeharbor_core::Object;
+
+    #[test]
+    fn expanded_count_keeps_the_same_byte_limit() {
+        let mut frames: Vec<_> = (0..=MAX_OBJECTS)
+            .map(|n| {
+                let object = Object::Blob(n.to_be_bytes().to_vec());
+                (object.id().unwrap(), object.encode().unwrap())
+            })
+            .collect();
+        frames.sort_unstable_by_key(|frame| frame.0);
+        for count in [LEGACY_MAX_OBJECTS, MAX_OBJECTS] {
+            let raw = encode(&frames[..count]).unwrap();
+            assert_eq!(decode(&raw).unwrap().len(), count);
+        }
+        assert!(encode(&frames).is_err());
+        let mut oversized_count = encode(&frames[..MAX_OBJECTS]).unwrap();
+        oversized_count[MAGIC.len()..HEADER_BYTES]
+            .copy_from_slice(&((MAX_OBJECTS + 1) as u16).to_be_bytes());
+        assert!(decode(&oversized_count).is_none());
+
+        let object = Object::Blob(vec![
+            0;
+            MAX_BYTES - HEADER_BYTES - LENGTH_BYTES - FRAME_HEADER
+        ]);
+        let raw = encode(&[(object.id().unwrap(), object.encode().unwrap())]).unwrap();
+        assert_eq!(raw.len(), MAX_BYTES);
+        assert!(decode(&raw).is_some());
+        let mut too_large = raw;
+        too_large.push(0);
+        assert!(decode(&too_large).is_none());
+    }
 
     #[test]
     fn golden_empty_blob_and_strict_boundaries() {

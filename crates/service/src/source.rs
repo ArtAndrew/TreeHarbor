@@ -66,6 +66,9 @@ pub(crate) struct Route {
     github: bool,
 }
 impl Route {
+    pub(crate) fn is_blob_batch(&self) -> bool {
+        self.object.is_none()
+    }
     pub(crate) fn is_change(&self) -> bool {
         self.change
     }
@@ -336,11 +339,13 @@ async fn put_blobs(
         .map_err(metadata)?;
     drop(db);
     let (tickets, receipts, _permit) = tokio::task::spawn_blocking(move || {
-        let receipts = tickets
+        let reserved: Vec<_> = tickets
             .iter()
             .zip(&objects)
-            .map(|(ticket, object)| store.put(ticket.generation(), object))
-            .collect::<treeharbor_core::Result<Vec<_>>>()
+            .map(|(ticket, object)| (ticket.generation(), object))
+            .collect();
+        let receipts = store
+            .put_batch(&reserved)
             .map_err(|_| fail(500, "storage_error"))?;
         Ok::<_, Failure>((tickets, receipts, permit))
     })
