@@ -4,13 +4,14 @@ import argparse
 from contextlib import ExitStack
 from hashlib import sha256
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
+import tarfile
 import uuid
 
 from ci.recovery_host import git, graph
@@ -43,21 +44,46 @@ def boot():
     return Path('/proc/sys/kernel/random/boot_id').read_text().strip()
 
 
-def fixture_image(h, native):
-    build = h.root / 'recovery-image'
-    build.mkdir()
-    files = {'init': h.binary.with_name('treeharbor-runtime-init'), 'probe': Path('examples/standalone/task.sh'), 'busybox': Path('/bin/busybox')}
-    for name, source in files.items():
-        target = build / name
-        shutil.copyfile(source, target)
-        target.chmod(0o755)
-        os.utime(target, (0, 0))
-    (build / 'Dockerfile').write_text('FROM scratch\nCOPY init /init\nCOPY probe /probe\nCOPY busybox /bin/busybox\n')
-    os.utime(build / 'Dockerfile', (0, 0))
-    tag = 'treeharbor-standalone-dr:' + uuid.uuid4().hex
-    native.managed.docker('buildx', 'build', '--network=none', '--provenance=false', '--build-arg', 'SOURCE_DATE_EPOCH=0',
-                          '--output', 'type=docker,rewrite-timestamp=true', '--tag', tag, build)
-    return native.managed.docker('image', 'inspect', '--format={{.Id}}', tag).stdout.strip()
+def add_file(archive, name, data, mode):
+    entry = tarfile.TarInfo(name)
+    entry.mode, entry.size = mode, len(data)
+    archive.addfile(entry, io.BytesIO(data))
+
+
+def fixture_image(h, native, expected=None):
+    # Each runner supplies its own signed package and distro BusyBox. The backup
+    # carries only their digests. Normalized layer headers and image configuration
+    # let the recovery machine reproduce the exact image named in the policy.
+    sources = {'init': h.binary.with_name('treeharbor-runtime-init'),
+               'probe': Path('examples/standalone/task.sh'), 'bin/busybox': Path('/bin/busybox')}
+    inputs = {}
+    layer = io.BytesIO()
+    with tarfile.open(fileobj=layer, mode='w', format=tarfile.USTAR_FORMAT) as tar:
+        directory = tarfile.TarInfo('bin')
+        directory.type, directory.mode = tarfile.DIRTYPE, 0o755
+        tar.addfile(directory)
+        for name, path in sources.items():
+            contents = path.read_bytes()
+            inputs[name] = sha256(contents).hexdigest()
+            if expected is not None:
+                require(inputs[name] == expected[name], 'validator image input changed: ' + name)
+            add_file(tar, name, contents, 0o755)
+    layer_bytes = layer.getvalue()
+    config = json.dumps({'architecture': 'amd64', 'os': 'linux', 'config': {},
+                         'rootfs': {'type': 'layers', 'diff_ids': ['sha256:' + sha256(layer_bytes).hexdigest()]}},
+                        sort_keys=True, separators=(',', ':')).encode()
+    image = sha256(config).hexdigest()
+    tag = 'treeharbor-standalone-recovery:fixture'
+    manifest = json.dumps([{'Config': image + '.json', 'RepoTags': [tag], 'Layers': ['layer.tar']}]).encode()
+    archive = h.root / 'validator.tar'
+    with tarfile.open(archive, mode='w', format=tarfile.USTAR_FORMAT) as tar:
+        add_file(tar, 'manifest.json', manifest, 0o644)
+        add_file(tar, image + '.json', config, 0o644)
+        add_file(tar, 'layer.tar', layer_bytes, 0o644)
+    native.managed.docker('image', 'load', '--input', archive)
+    identity = native.managed.docker('image', 'inspect', '--format={{.Id}}', tag).stdout.strip()
+    require(identity == 'sha256:' + image, 'loaded image digest differs from its configuration')
+    return identity, inputs
 
 
 def export(h, directory):
@@ -101,7 +127,7 @@ def require_denied(reply, code):
 def donor(h, native, folder):
     h.setup(empty_source=True, demo_busybox=Path('/bin/busybox'))
     initial = h.image
-    h.image = fixture_image(h, native)
+    h.image, image_inputs = fixture_image(h, native)
     if h.image != initial:
         native.managed.docker('image', 'rm', initial)
     h.exercise(overlap_only=True)
@@ -127,7 +153,7 @@ def donor(h, native, folder):
     require(len(reference['commits']) == 7 and len(h.saved_changes) == 5 and len(h.saved_checks) == 4,
             'missing two-agent conflict, accepted versions or check records')
     data = {'repository': h.repository, 'schema': h.schema, 'boot': boot(), 'cluster': h.sql('SELECT system_identifier FROM pg_control_system()'),
-            'image': h.image, 'profile': profile, 'main': main, 'change': change, 'entry': entry, 'candidate': candidate,
+            'image': h.image, 'image_inputs': image_inputs, 'profile': profile, 'main': main, 'change': change, 'entry': entry, 'candidate': candidate,
             'check': check, 'review': review, 'source_graph': reference,
             'changes': h.saved_changes, 'checks': h.saved_checks, 'history': histories(h, h.saved_changes, h.saved_checks)}
     for journal in h.journals.iterdir():
@@ -190,7 +216,7 @@ def receiver(h, native, folder, url_file, pg_restore, result):
     require(re.fullmatch(r'th_test_[0-9a-f]{32}', data['schema']) and re.fullmatch(r'sha256:[0-9a-f]{64}', data['image']), 'wrong fixture')
     h.schema = data['schema']
     revoked = stage(h, data, folder, url_file, pg_restore)
-    h.image = fixture_image(h, native)
+    h.image, _ = fixture_image(h, native, data['image_inputs'])
     require(h.image == data['image'], 'approved runtime image unavailable')
     old = data['candidate']['candidate']
     with ExitStack() as cleanup:
