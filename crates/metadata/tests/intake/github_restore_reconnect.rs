@@ -25,10 +25,14 @@ async fn setup() -> (Projection, RestoreContext, RestoreReconnectSpec) {
             .unwrap(),
     )
     .unwrap();
-    let spec = RestoreReconnectSpec {
+    let spec = reconnect_spec(&ctx);
+    (p, ctx, spec)
+}
+fn reconnect_spec(ctx: &RestoreContext) -> RestoreReconnectSpec {
+    RestoreReconnectSpec {
         version: 1,
         manifest_sha256: ctx.manifest_sha256.clone(),
-        source_binding: p.binding,
+        source_binding: ctx.binding,
         new_binding: Uuid::new_v4(),
         binding: ctx.specification.clone(),
         ttl_seconds: 300,
@@ -39,8 +43,7 @@ async fn setup() -> (Projection, RestoreContext, RestoreReconnectSpec) {
         prior_host_mutations_settled: true,
         host_writes_controlled: true,
         host_policy_reviewed: true,
-    };
-    (p, ctx, spec)
+    }
 }
 fn probe(plan: &Value, s: &RestoreReconnectSpec) -> RestoreReconnectProbe {
     let n = now();
@@ -116,6 +119,175 @@ async fn ready(
         },
     )
 }
+#[tokio::test]
+#[ignore = "requires PostgreSQL; recovery across two binding epochs with fixture host observations"]
+async fn reconnect_requires_both_histories_and_uses_only_the_current_target() {
+    let mut p = Projection::new().await;
+    p.f.db
+        .revoke_github(&p.owner, &cmd("revoke-old"), p.binding)
+        .await
+        .unwrap();
+    returned_to_connected(&p).await;
+    let current = Uuid::new_v4();
+    let command = |key| Command {
+        epoch: 3,
+        ..cmd(key)
+    };
+    let spec: BindingSpec =
+        serde_json::from_value(
+            serde_json::from_str::<Value>(include_str!("../fixtures/github-bind-v1.json")).unwrap()
+                ["specification"]
+                .clone(),
+        )
+        .unwrap();
+    p.f.db
+        .bind_github(&p.owner, &command("bind-current"), current, &spec)
+        .await
+        .unwrap();
+    p.f.db
+        .revoke_github(&p.owner, &command("revoke-current"), current)
+        .await
+        .unwrap();
+    let manifest = "91".repeat(32);
+    journal(&p, &manifest, None).await;
+    assert!(matches!(
+        p.f.db
+            .github_restore_context(&p.reader, 1, p.binding, &manifest)
+            .await,
+        Err(MetaError::Fenced)
+    ));
+    let old: RestoreContext = serde_json::from_value(
+        p.f.db
+            .github_restore_context(&p.reader, 3, p.binding, &manifest)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let latest: RestoreContext = serde_json::from_value(
+        p.f.db
+            .github_restore_context(&p.reader, 3, current, &manifest)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!((old.version, old.epoch, old.binding_epoch), (3, 3, Some(1)));
+    assert_eq!(
+        (latest.version, latest.epoch, latest.binding_epoch),
+        (2, 3, None)
+    );
+    let mut spec = reconnect_spec(&old);
+    assert!(matches!(
+        p.f.db
+            .plan_github_restore_reconnect(&p.owner, &command("stale-target"), &spec)
+            .await,
+        Err(MetaError::Fenced)
+    ));
+    spec.source_binding = current;
+    let plan =
+        p.f.db
+            .plan_github_restore_reconnect(&p.owner, &command("current-plan"), &spec)
+            .await
+            .unwrap();
+    let wait = plan["observe_after_unix"]
+        .as_u64()
+        .unwrap()
+        .saturating_sub(now());
+    tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+    p.f.db
+        .record_github_restore_reconnect_probe(
+            &p.reader,
+            &command("fresh-probe"),
+            &probe(&plan, &spec),
+        )
+        .await
+        .unwrap();
+    capture(&mut p, &latest, "current-inventory").await;
+    verify_base(&mut p, &latest, "current-base").await;
+    let mut review = RestoreReviewSpec {
+        version: 1,
+        manifest_sha256: manifest,
+        inventory_keys: vec!["current-inventory".into()],
+    };
+    let incomplete =
+        p.f.db
+            .github_restore_review(&p.owner, 3, &review)
+            .await
+            .unwrap();
+    assert_eq!(incomplete["assessment"]["incomplete_bindings"], 1);
+    let reports = incomplete["assessment"]["bindings"].as_array().unwrap();
+    assert_eq!(reports.len(), 2);
+    assert!(reports.iter().any(|r| r["binding"] == json!(p.binding)
+        && r["binding_epoch"] == 1
+        && r["inventory_status"] == "missing"));
+    let activation = |review, assessment: &Value| RestoreActivateSpec {
+        version: 1,
+        plan_key: "current-plan".into(),
+        probe_key: "fresh-probe".into(),
+        review,
+        assessment_sha256: assessment["assessment_sha256"].as_str().unwrap().into(),
+        external_assertions_still_valid: true,
+    };
+    assert!(
+        p.f.db
+            .activate_github_restore_reconnect(
+                &p.owner,
+                &command("missing-history"),
+                &activation(review.clone(), &incomplete)
+            )
+            .await
+            .is_err()
+    );
+    capture(&mut p, &old, "older-inventory").await;
+    verify_base(&mut p, &old, "older-base").await;
+    review.inventory_keys.push("older-inventory".into());
+    let complete =
+        p.f.db
+            .github_restore_review(&p.owner, 3, &review)
+            .await
+            .unwrap();
+    assert_eq!(complete["assessment"]["local_review_complete"], true);
+    let activation = activation(review, &complete);
+    let receipt =
+        p.f.db
+            .activate_github_restore_reconnect(&p.owner, &command("activate"), &activation)
+            .await
+            .unwrap();
+    assert_eq!(receipt["binding"], json!(spec.new_binding));
+    assert_eq!(receipt["old_operations_replayed"], false);
+    let mut reopened = Metadata::new(connection(&p.f.schema).await).await.unwrap();
+    assert_eq!(
+        reopened
+            .activate_github_restore_reconnect(&p.owner, &command("activate"), &activation)
+            .await
+            .unwrap(),
+        receipt
+    );
+    let sql = connection(&p.f.schema).await;
+    let rows = sql
+        .query(
+            "SELECT binding, epoch, state FROM th_github_bindings ORDER BY binding",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 3);
+    for row in rows {
+        let binding: Uuid = row.get(0);
+        let epoch: i64 = row.get(1);
+        let state: String = row.get(2);
+        assert_eq!(epoch, if binding == p.binding { 1 } else { 3 });
+        assert_eq!(
+            state,
+            if binding == spec.new_binding {
+                "active"
+            } else {
+                "revoked"
+            }
+        );
+    }
+    cleanup(&p.f.schema).await;
+}
+
 #[tokio::test]
 #[ignore = "requires PostgreSQL; concurrent reconnect admission, durable retry and restored-scope fences; external assertions are fixtures"]
 async fn restore_reconnect_has_one_winner_and_never_revives_old_or_revoked_bindings() {

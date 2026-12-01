@@ -156,6 +156,11 @@ async fn contexts(
             .await?;
         if id == spec.source_binding {
             selected = true;
+            // Mode transfer creates a new binding at the new Connected epoch.
+            // Historical targets still need review, but cannot select its writer.
+            if ctx.recorded_epoch()? != epoch {
+                return Err(Error::Fenced);
+            }
             if ctx.specification.app_id != spec.binding.app_id
                 || ctx.specification.client_id != spec.binding.client_id
                 || ctx.specification.upstream != spec.binding.upstream

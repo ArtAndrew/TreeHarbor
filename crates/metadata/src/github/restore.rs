@@ -44,7 +44,11 @@ pub struct RestoreContext {
     pub version: u8,
     pub tenant: String,
     pub repository: Uuid,
+    /// Current Connected authority under which recovery is authorized.
     pub epoch: i64,
+    /// Set only for a revoked binding retained from an earlier authority epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding_epoch: Option<i64>,
     pub binding: Uuid,
     pub specification: BindingSpec,
     pub manifest_sha256: String,
@@ -57,6 +61,17 @@ pub struct RestoreContext {
     pub recovery_pages: Vec<RestoreRecoveryPage>,
     pub redeliveries: Vec<RestoreRedelivery>,
     pub reconciliation_complete: bool,
+}
+
+impl RestoreContext {
+    /// Read-only evidence must match the epoch in which the binding wrote it.
+    pub fn recorded_epoch(&self) -> Result<i64> {
+        match (self.version, self.binding_epoch) {
+            (2, None) if self.epoch > 0 => Ok(self.epoch),
+            (3, Some(old)) if old > 0 && old < self.epoch => Ok(old),
+            _ => Err(Error::Invalid("restore binding epoch")),
+        }
+    }
 }
 
 pub fn restore_digest<T: Serialize>(value: &T) -> Result<String> {
@@ -126,7 +141,8 @@ pub(super) async fn retained_context(
     if permission == Permission::HostRead && spec.bridge != auth.principal() {
         return Err(Error::Forbidden);
     }
-    if b.get::<_, i64>("epoch") != epoch || b.get::<_, String>("state") != "revoked" {
+    let binding_epoch: i64 = b.get("epoch");
+    if binding_epoch <= 0 || binding_epoch > epoch || b.get::<_, String>("state") != "revoked" {
         return Err(Error::HostBindingState);
     }
     let (receipt, database) = quarantine_receipt(tx, s, manifest).await?;
@@ -169,7 +185,7 @@ pub(super) async fn retained_context(
         }
         for row in rows {
             let value: Value = row.get(0);
-            if field::<i64>(&value, "epoch")? != epoch {
+            if field::<i64>(&value, "epoch")? != binding_epoch {
                 return Err(Error::Fenced);
             }
             let native: Option<String> = optional(&value, "native_commit")?;
@@ -202,12 +218,13 @@ pub(super) async fn retained_context(
         }
     }
     let (dequeues, recoveries, recovery_pages, redeliveries) =
-        extended::load(tx, s, id, epoch).await?;
+        extended::load(tx, s, id, binding_epoch).await?;
     let result = RestoreContext {
-        version: 2,
+        version: if binding_epoch == epoch { 2 } else { 3 },
         tenant: s.tenant().into(),
         repository: s.repository(),
         epoch,
+        binding_epoch: (binding_epoch != epoch).then_some(binding_epoch),
         binding: id,
         specification: spec,
         manifest_sha256: manifest.into(),
@@ -277,6 +294,7 @@ mod tests {
                 .unwrap();
         let c: RestoreContext = serde_json::from_value(vector["context"].clone()).unwrap();
         assert_eq!(c.version, 2);
+        assert_eq!(c.recorded_epoch().unwrap(), c.epoch);
         assert_eq!(json!(c), vector["context"]);
         assert_eq!(restore_digest(&c).unwrap(), vector["context_sha256"]);
         for key in ["dequeues", "recoveries", "recovery_pages", "redeliveries"] {
@@ -285,6 +303,35 @@ mod tests {
             assert!(serde_json::from_value::<RestoreContext>(missing).is_err());
         }
     }
+    #[test]
+    fn historical_context_commits_to_both_epochs() {
+        let vector: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/restore-context-v2.json"))
+                .unwrap();
+        let mut c: RestoreContext = serde_json::from_value(vector["context"].clone()).unwrap();
+        c.version = 3;
+        c.epoch = 3;
+        c.binding_epoch = Some(1);
+        assert_eq!(c.recorded_epoch().unwrap(), 1);
+        // Independent SHA-256 vector over the v2 fixture with the three fields above.
+        assert_eq!(
+            restore_digest(&c).unwrap(),
+            "da15d47209a2ad2a7dcc20eddd2ebfebb49a92b90736dee6f64473e056a743af"
+        );
+        for (version, recorded) in [
+            (2, Some(1)),
+            (3, None),
+            (3, Some(0)),
+            (3, Some(3)),
+            (3, Some(4)),
+            (4, Some(1)),
+        ] {
+            c.version = version;
+            c.binding_epoch = recorded;
+            assert!(c.recorded_epoch().is_err());
+        }
+    }
+
     #[test]
     fn restore_digest_matches_independent_json_vector_and_struct_field_order() {
         let vector: Value =

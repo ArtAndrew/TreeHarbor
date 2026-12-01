@@ -1,5 +1,5 @@
 use super::*;
-use crate::github_projection::restore::{journal, retained};
+use crate::github_projection::restore::{journal, retained, returned_to_connected};
 use treeharbor_github_contract::restore_check::{CheckIdentity, CheckSnapshot, RestoreCheckReport};
 use treeharbor_metadata::github::{RestoreCheckContext, RestoreCheckEvidence};
 
@@ -205,6 +205,21 @@ async fn restore_check_evidence_retains_exact_target_without_changing_old_attemp
                 .unwrap(),
             receipt
         );
+        returned_to_connected(&p).await;
+        let historical = restarted
+            .github_restore_check_context(
+                &p.reader,
+                3,
+                p.binding,
+                &spec.manifest_sha256,
+                id,
+                &spec.identity,
+            )
+            .await
+            .unwrap();
+        assert_eq!(historical["context"]["binding_epoch"], 1);
+        assert_eq!(historical["target"], json!(t));
+        assert_eq!(historical["publication_authorized"], false);
         restarted
             .set_repository_access(&p.f.scope, "bridge", &[], "operator")
             .await

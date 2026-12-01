@@ -1,5 +1,11 @@
 # Implementation status
 
+## 0.1.39-alpha.1 — review past GitHub bindings after returning to Connected
+
+Restore review covers operations from earlier GitHub connections after a round trip
+through Standalone. Operators can select a replacement publisher from the current
+Connected epoch once every retained connection passes review. [Operator procedure](restore-review.md#after-returning-from-standalone).
+
 ## 0.1.38-alpha.1 — export observed PR source during recovery
 
 A repository reader can download the exact saved head of an observed Connected

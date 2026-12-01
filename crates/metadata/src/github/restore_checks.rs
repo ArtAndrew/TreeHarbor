@@ -67,11 +67,13 @@ async fn retained(
         return Err(Error::NotFound);
     }
     let row = check_publications::load(tx, auth.scope(), operation).await?;
-    if row.get::<_, Uuid>("binding") != binding || row.get::<_, i64>("epoch") != epoch {
+    let binding_epoch = ctx.recorded_epoch()?;
+    if row.get::<_, Uuid>("binding") != binding || row.get::<_, i64>("epoch") != binding_epoch {
         return Err(Error::Fenced);
     }
     let target = check_publications::target(&row)?;
-    if target.app_id != ctx.specification.app_id
+    if target.epoch != binding_epoch
+        || target.app_id != ctx.specification.app_id
         || target.source.pull().repository_id != ctx.specification.upstream.repository_id
     {
         return Err(Error::SchemaMismatch);

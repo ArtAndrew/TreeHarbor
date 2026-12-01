@@ -1,4 +1,4 @@
-use super::super::restore::{journal, retained};
+use super::super::restore::{journal, retained, returned_to_connected};
 use super::*;
 use treeharbor_github_contract::restore_queue::RestoreQueueReport;
 use treeharbor_metadata::github::{
@@ -208,6 +208,21 @@ async fn restore_queue_evidence_never_settles_retained_mutations() {
             .unwrap(),
         receipt
     );
+    returned_to_connected(&f.p).await;
+    let historical = restarted
+        .github_restore_queue_context(
+            &f.p.reader,
+            3,
+            f.p.binding,
+            &original.manifest_sha256,
+            &original.subject,
+        )
+        .await
+        .unwrap();
+    assert_eq!(historical["context"]["binding_epoch"], 1);
+    assert_eq!(historical["target"], json!(bundle.target));
+    assert_ne!(historical["context_sha256"], original.context_sha256);
+    assert_eq!(historical["publication_authorized"], false);
     restarted
         .set_repository_access(&f.p.f.scope, "bridge", &[], "operator")
         .await

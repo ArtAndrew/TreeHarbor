@@ -69,7 +69,7 @@ assessment alone does not establish that comparison.
 
 The authenticated GitHub request is `{"action":"restore_context","epoch":1,
 "binding":"<UUID>","manifest_sha256":"<64 lowercase hex characters>"}`.
-It returns a version-2 context containing tenant/repository/epoch/binding, the
+For a binding created at the current epoch, it returns a version-2 context containing tenant/repository/epoch/binding, the
 stored binding specification, manifest/database identity, quarantine digest,
 other bindings and retained effects. Each effect identifies its family, operation,
 available source/PR identities, attempt/cancellation/state and `row_sha256`.
@@ -87,7 +87,15 @@ lists are rejected, not treated as empty. Old decision receipts remain immutable
 and readable, but their old context digest cannot authorize a fresh decision or
 source verification: review the current context and record a successor. The
 [version-2 fixture](../crates/metadata/tests/fixtures/restore-context-v2.json) fixes
-these identities and their canonical digest. Assessment reports also use version 2.
+these identities and their canonical digest.
+
+Starting with 0.1.39, a binding retained across a mode transfer uses a version-3
+context. For example, `"epoch":4,"binding_epoch":1` identifies an inspection
+authorized at epoch 4 of operations recorded at epoch 1. Both epochs enter the
+context digest. Effect lists and other fields keep their version-2 meanings.
+The assessment report uses the same version as its context. Use the 0.1.39 or
+later recovery CLI for historical bindings. Existing version-2 context digests
+remain valid for the same retained state.
 
 At most 256 bindings, 256 effects per original family and 256 entries in each new
 list across the selected binding are accepted, with a 512 KiB

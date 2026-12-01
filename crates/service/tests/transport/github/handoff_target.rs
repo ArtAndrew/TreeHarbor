@@ -71,6 +71,88 @@ fn stage_capture(f: &Fixture, target: &Value, plan: &Value, heads: &Value) -> Pa
     state
 }
 
+async fn review_restored_handoff(f: &Fixture, previous: Uuid, current: &Value) {
+    let copy = archive_payload::cold_copy(f, "returned");
+    let socket = Config::load(&copy.config).unwrap().socket;
+    let owner = f.dir.path().join("returned-review-owner.json");
+    let token = archive_payload::success(
+        Command::new(&f.binary)
+            .args(["admin", "--config"])
+            .arg(&copy.config)
+            .args([
+                "token-issue",
+                "--tenant",
+                f.scope.tenant(),
+                "--repository",
+                &f.scope.repository().to_string(),
+                "--principal",
+                "importer",
+                "--permission",
+                "repository.write",
+                "--ttl-seconds",
+                "180",
+                "--output",
+            ])
+            .arg(&owner)
+            .output()
+            .unwrap(),
+    );
+    let inspect = |epoch: &str, credential: &Path| {
+        Command::new(&f.binary)
+            .args(["github", "restore-review", "--socket"])
+            .arg(&socket)
+            .arg("--credential-file")
+            .arg(credential)
+            .args(["--epoch", epoch, "--manifest-sha256", &copy.manifest])
+            .output()
+            .unwrap()
+    };
+    let server = f.start_config(&copy.config, None).await;
+    assert!(!inspect("4", &f.credential_path).status.success());
+    assert!(!inspect("1", &owner).status.success());
+    let report = archive_payload::success(inspect("4", &owner));
+    let assessment = &report["assessment"];
+    assert_eq!(assessment["epoch"], 4);
+    let bindings = assessment["bindings"].as_array().unwrap();
+    assert_eq!(bindings.len(), 2);
+    assert!(
+        bindings
+            .iter()
+            .any(|b| b["binding"] == json!(previous) && b["binding_epoch"] == 1)
+    );
+    assert!(
+        bindings
+            .iter()
+            .any(|b| &b["binding"] == current && b.get("binding_epoch").is_none())
+    );
+    assert_eq!(assessment["incomplete_bindings"], 2);
+    assert_eq!(assessment["publication_authorized"], false);
+    drop(server);
+    let restarted = f.start_config(&copy.config, None).await;
+    assert_eq!(
+        archive_payload::success(inspect("4", &owner))["assessment_sha256"],
+        report["assessment_sha256"]
+    );
+    drop(restarted);
+    archive_payload::success(
+        Command::new(&f.binary)
+            .args(["admin", "--config"])
+            .arg(&copy.config)
+            .args([
+                "token-revoke",
+                "--tenant",
+                f.scope.tenant(),
+                "--repository",
+                &f.scope.repository().to_string(),
+                "--token-id",
+                token["token_id"].as_str().unwrap(),
+            ])
+            .output()
+            .unwrap(),
+    );
+    copy.remove(f).await;
+}
+
 pub(super) async fn exercise(
     f: &Fixture,
     server: Process,
@@ -291,9 +373,11 @@ pub(super) async fn exercise(
     assert_eq!(prepared["github_pull"], requested["github_pull"]);
     assert!(prepared["github_pull"].is_object());
     assert_eq!(prepared["publication_ready"], false);
+    drop(restarted);
+    Box::pin(review_restored_handoff(f, old_binding, &target["binding"])).await;
     Box::pin(archive_reentry::exercise(
         f,
-        restarted,
+        f.start().await,
         owner_file,
         bridge_file,
         &destination,

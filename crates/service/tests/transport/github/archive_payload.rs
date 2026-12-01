@@ -407,55 +407,8 @@ pub(super) async fn recover(f: &Fixture, bridge: &Path, retained: Retained, arch
     );
 
     let dir = f.dir.path();
-    let backup = dir.join("archive-backup");
-    let receipt = success(
-        Command::new(&f.binary)
-            .args(["backup", "create", "--writers-stopped", "--config"])
-            .arg(&f.config_path)
-            .arg("--output")
-            .arg(&backup)
-            .arg("--pg-dump")
-            .arg(std::env::var_os("TH_TEST_PG_DUMP").unwrap())
-            .arg("--state")
-            .arg(&f.credential_path)
-            .output()
-            .unwrap(),
-    );
-    let digest = receipt["manifest_sha256"].as_str().unwrap();
-    let stage = dir.join("archive-restore");
-    let url_file = dir.join("archive-restore.url");
-    files::write_private(&url_file, f.config.database_url.as_bytes()).unwrap();
-    let staged = success(
-        Command::new(&f.binary)
-            .args(["backup", "restore-stage", "--isolated-target", "--backup"])
-            .arg(&backup)
-            .arg("--directory")
-            .arg(&stage)
-            .args(["--manifest-sha256", digest, "--database-url-file"])
-            .arg(&url_file)
-            .arg("--pg-restore")
-            .arg(std::env::var_os("TH_TEST_PG_RESTORE").unwrap())
-            .output()
-            .unwrap(),
-    );
-    let target = staged["database"].as_str().unwrap();
-    assert!(target.starts_with("th_restore_") && target.len() == 43);
-    let stage_command = |action: &str| {
-        let mut command = Command::new(&f.binary);
-        command
-            .args(["backup", action, "--writers-stopped", "--stage"])
-            .arg(&stage)
-            .args(["--manifest-sha256", digest]);
-        command
-    };
-    success(stage_command("restore-quarantine").output().unwrap());
-    let configured = success(
-        stage_command("restore-configure")
-            .arg("--old-infrastructure-fenced")
-            .output()
-            .unwrap(),
-    );
-    let config = Path::new(configured["config"].as_str().unwrap());
+    let copy = cold_copy(f, "archive");
+    let config = copy.config.as_path();
     fs::rename(&storage.root, dir.join("old-storage-unavailable")).unwrap();
     fs::remove_dir_all(output).unwrap();
     let from_backup = dir.join("archive-from-backup");
@@ -546,8 +499,78 @@ pub(super) async fn recover(f: &Fixture, bridge: &Path, retained: Retained, arch
         manifest,
         Object::Blob(fs::read(prepared.join("manifest.json")).unwrap())
     );
-    f.sql
-        .batch_execute(&format!("DROP DATABASE {target} WITH (FORCE)"))
-        .await
-        .unwrap();
+    copy.remove(f).await;
+}
+
+pub(super) struct RestoredCopy {
+    pub config: PathBuf,
+    database: String,
+    pub manifest: String,
+}
+
+impl RestoredCopy {
+    pub async fn remove(self, f: &Fixture) {
+        f.sql
+            .batch_execute(&format!("DROP DATABASE {} WITH (FORCE)", self.database))
+            .await
+            .unwrap();
+    }
+}
+
+pub(super) fn cold_copy(f: &Fixture, name: &str) -> RestoredCopy {
+    let dir = f.dir.path();
+    let backup = dir.join(format!("{name}-backup"));
+    let receipt = success(
+        Command::new(&f.binary)
+            .args(["backup", "create", "--writers-stopped", "--config"])
+            .arg(&f.config_path)
+            .arg("--output")
+            .arg(&backup)
+            .arg("--pg-dump")
+            .arg(std::env::var_os("TH_TEST_PG_DUMP").unwrap())
+            .arg("--state")
+            .arg(&f.credential_path)
+            .output()
+            .unwrap(),
+    );
+    let digest = receipt["manifest_sha256"].as_str().unwrap();
+    let stage = dir.join(format!("{name}-restore"));
+    let url_file = dir.join(format!("{name}-restore.url"));
+    files::write_private(&url_file, f.config.database_url.as_bytes()).unwrap();
+    let staged = success(
+        Command::new(&f.binary)
+            .args(["backup", "restore-stage", "--isolated-target", "--backup"])
+            .arg(&backup)
+            .arg("--directory")
+            .arg(&stage)
+            .args(["--manifest-sha256", digest, "--database-url-file"])
+            .arg(&url_file)
+            .arg("--pg-restore")
+            .arg(std::env::var_os("TH_TEST_PG_RESTORE").unwrap())
+            .output()
+            .unwrap(),
+    );
+    let target = staged["database"].as_str().unwrap();
+    let id = Uuid::parse_str(target.strip_prefix("th_restore_").unwrap()).unwrap();
+    assert_eq!(target, format!("th_restore_{}", id.simple()));
+    let stage_command = |action: &str| {
+        let mut command = Command::new(&f.binary);
+        command
+            .args(["backup", action, "--writers-stopped", "--stage"])
+            .arg(&stage)
+            .args(["--manifest-sha256", digest]);
+        command
+    };
+    success(stage_command("restore-quarantine").output().unwrap());
+    let configured = success(
+        stage_command("restore-configure")
+            .arg("--old-infrastructure-fenced")
+            .output()
+            .unwrap(),
+    );
+    RestoredCopy {
+        config: PathBuf::from(configured["config"].as_str().unwrap()),
+        database: target.into(),
+        manifest: digest.into(),
+    }
 }

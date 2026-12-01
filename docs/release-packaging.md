@@ -148,6 +148,15 @@ PostgreSQL, Docker/gVisor, bounded volumes and host access are separate prerequi
 Removing the CLI symlink and that version directory uninstalls the package; retain
 repository state and backups separately.
 
+### Upgrade from 0.1.38-alpha.1
+
+Install 0.1.39 beside the previous package and stop the active service and bridges
+before switching binaries. Both versions use schema 035 and the same backup format.
+Use the newer CLI and server together to review backups containing GitHub bindings
+from a previous Connected epoch. A rollback to 0.1.38 can reopen the database,
+but recovery of those older bindings requires 0.1.39.
+[Review after a mode transfer](restore-review.md#after-returning-from-standalone).
+
 ### Upgrade from 0.1.35-alpha.1
 
 0.1.36 adds Git export and native backup options to the packaged Standalone

@@ -1463,13 +1463,20 @@ impl Fixture {
         self.start_with_https(None).await
     }
     async fn start_with_https(&self, https: Option<&std::path::Path>) -> Process {
+        self.start_config(&self.config_path, https).await
+    }
+    async fn start_config(
+        &self,
+        config: &std::path::Path,
+        https: Option<&std::path::Path>,
+    ) -> Process {
         let log = fs::File::create(self.dir.path().join("server.log")).unwrap();
         let mut command = Command::new(&self.binary);
         command
             .env("PATH", "/treeharbor-test-no-executables")
             .arg("serve")
             .arg("--config")
-            .arg(&self.config_path)
+            .arg(config)
             .stdout(log.try_clone().unwrap())
             .stderr(log);
         if let Some(bytes) = self.server_stack_bytes {

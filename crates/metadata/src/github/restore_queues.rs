@@ -78,7 +78,9 @@ async fn retained(
         return Err(Error::NotFound);
     }
     let row = queue::load(tx, auth.scope(), id).await?;
-    if row.get::<_, Uuid>("binding") != binding || row.get::<_, i64>("epoch") != epoch {
+    if row.get::<_, Uuid>("binding") != binding
+        || row.get::<_, i64>("epoch") != ctx.recorded_epoch()?
+    {
         return Err(Error::Fenced);
     }
     let target = queue::target(&row)?;

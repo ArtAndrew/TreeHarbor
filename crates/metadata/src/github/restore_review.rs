@@ -323,8 +323,12 @@ pub(super) async fn evaluate(
         if !complete {
             incomplete += 1;
         }
-        reports.push(json!({"binding":binding,"context_sha256":ctx_sha,"inventory_status":inventory_status,"inventory_fresh":inventory_fresh,"inventory":inventory_receipt,
-                "decisions":decisions,"sources":sources,"local_review_complete":complete}));
+        let mut report = json!({"binding":binding,"context_sha256":ctx_sha,"inventory_status":inventory_status,"inventory_fresh":inventory_fresh,"inventory":inventory_receipt,
+                "decisions":decisions,"sources":sources,"local_review_complete":complete});
+        if let Some(binding_epoch) = ctx.binding_epoch {
+            report["binding_epoch"] = json!(binding_epoch);
+        }
+        reports.push(report);
     }
     let assessment = json!({"version":1,"tenant":s.tenant(),"repository":s.repository(),"epoch":epoch,"manifest_sha256":spec.manifest_sha256,
             "bindings":reports,"incomplete_bindings":incomplete,"local_review_complete":incomplete==0,"external_fencing_verified":false,

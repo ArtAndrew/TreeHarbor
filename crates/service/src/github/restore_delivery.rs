@@ -32,7 +32,7 @@ async fn context(o: &Options, c: &Credential) -> Result<RestoreDeliveryContext> 
         serde_json::from_value(value).map_err(|_| Error::RestoreAssessment)?;
     let ctx = &bundle.context;
     if bundle.version != 1
-        || ctx.version != 2
+        || ctx.recorded_epoch().is_err()
         || ctx.tenant != c.scope.tenant()
         || ctx.repository != c.scope.repository()
         || ctx.epoch != o.epoch
