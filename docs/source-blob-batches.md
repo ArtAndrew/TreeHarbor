@@ -48,3 +48,25 @@ after a storage write may leave reserved, incomplete objects until retry or
 cleanup. They confer no membership on their own. The new CLI falls back to
 single-frame requests on `404 not_found` from an older server. Other failures
 follow the ordinary retry and error rules of the same import session.
+
+## Dedicated ext4 source volume (experimental)
+
+An operator with a separate Linux ext4 filesystem for TreeHarbor source
+objects can start the candidate server with:
+
+```sh
+treeharbor serve --config /srv/treeharbor/service.json --dedicated-source-mount /mnt/treeharbor-source
+```
+
+Set `storage.root` to a private, direct child of that mount, for example
+`/mnt/treeharbor-source/objects`. Use a service-owned 0700 mount and storage
+directory, Linux 5.8 or later, and a private read-write `nodev,nosuid` mount.
+Reserve the whole filesystem for the service, including across mount namespaces.
+The startup check accepts the storage directory and ext4's root-owned `lost+found`.
+
+The service writes up to 32 temporary objects, flushes the filesystem,
+installs their immutable names, then flushes the filesystem again before
+publishing any receipt. The on-disk objects use the ordinary storage format.
+After a writeback or mount-identity error, source uploads stop on that
+running backend. Stop the service and inspect the volume before restarting
+and retrying the import with its journal.

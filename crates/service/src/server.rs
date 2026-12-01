@@ -106,10 +106,14 @@ pub(crate) async fn bind(path: &Path) -> Result<(UnixListener, SocketGuard)> {
 }
 impl Server {
     pub async fn bind(config: Config) -> Result<Self> {
-        Self::bind_with_https(config, None).await
+        Self::bind_with_options(config, None, None).await
     }
 
-    pub(crate) async fn bind_with_https(config: Config, settings: Option<&Path>) -> Result<Self> {
+    pub(crate) async fn bind_with_options(
+        config: Config,
+        settings: Option<&Path>,
+        source_mount: Option<&Path>,
+    ) -> Result<Self> {
         let database = Database::new(config.clone())?;
         let pool = database.pool()?;
         // Fail before publishing a listening socket if schema or DB is unavailable.
@@ -118,7 +122,10 @@ impl Server {
             _ => Error::Database,
         })?);
         let backend = match config.storage.clone() {
-            Some(storage) => Some(crate::source::Backend::open(storage, &pool).await?),
+            Some(storage) => {
+                Some(crate::source::Backend::open(storage, &pool, source_mount).await?)
+            }
+            None if source_mount.is_some() => return Err(Error::Config),
             None => None,
         };
         let (listener, guard) = bind(&config.socket).await?;

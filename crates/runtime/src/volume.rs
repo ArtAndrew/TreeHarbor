@@ -78,6 +78,18 @@ impl Volume {
         self.verify()?;
         Ok(Some(self.mount.try_clone()?))
     }
+
+    /// The source store batches writeback only on a device with no additional
+    /// mount in this namespace. Duplicates share Linux's writeback-error cursor,
+    /// so the service must serialize the complete batch and stop on failure.
+    #[cfg(target_os = "linux")]
+    pub fn dedicated_source_sync_fd(&self) -> Result<File> {
+        let fd = self.preparation_sync_fd()?.ok_or(Error::Unsupported)?;
+        if !single_device_mount(&mountinfo()?, self.identity.device) {
+            return Err(Error::Mismatch);
+        }
+        Ok(fd)
+    }
     /// Duplicate the same held mount lock and physical placement identity.
     pub fn try_clone(&self) -> Result<Self> {
         self.verify()?;
@@ -128,6 +140,20 @@ impl Volume {
         }
         Ok(())
     }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn single_device_mount(records: &str, device: rustix::fs::Dev) -> bool {
+    let id = format!(
+        "{}:{}",
+        rustix::fs::major(device),
+        rustix::fs::minor(device)
+    );
+    records
+        .lines()
+        .filter(|line| line.split(' ').nth(2) == Some(id.as_str()))
+        .count()
+        == 1
 }
 
 #[cfg(target_os = "linux")]
@@ -354,6 +380,13 @@ mod tests {
     fn mount_proof_rejects_aliases_shared_and_nested_mounts() {
         let device = rustix::fs::makedev(7, 3);
         let valid = "42 2 7:3 / /private/slot rw,nodev,nosuid - ext4 /dev/loop3 rw\n";
+        assert!(single_device_mount(valid, device));
+        assert!(!single_device_mount(
+            &format!(
+                "{valid}43 2 7:3 /subdir /another/place rw,nodev,nosuid - ext4 /dev/loop3 rw\n"
+            ),
+            device
+        ));
         assert_eq!(
             mount_record(valid, Path::new("/private/slot"), device).unwrap(),
             42

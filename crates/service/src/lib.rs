@@ -104,6 +104,10 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("configuration is invalid; use a private Unix PostgreSQL socket and valid limits")]
     Config,
+    #[error(
+        "dedicated source writeback requires a private Linux 5.8+ ext4 mount with only the configured storage directory"
+    )]
+    SourceVolume,
     #[error("file or directory must be owned by the current user, private, and not a symlink")]
     UnsafeFile,
     #[error("another server owns this socket or its lock")]

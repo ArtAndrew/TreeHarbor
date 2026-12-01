@@ -4,7 +4,7 @@ use crate::{Error, Result, config::StorageConfig, database::Database, files, sou
 use deadpool::managed::Pool;
 use http_body_util::{BodyExt, Limited};
 use hyper::{Request, body::Incoming};
-use std::{fs, sync::Arc, time::Duration};
+use std::{fs, path::Path, sync::Arc, time::Duration};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use treeharbor_core::{FRAME_HEADER, MAX_PAYLOAD, ObjectId};
 use treeharbor_metadata::{
@@ -15,16 +15,26 @@ use treeharbor_metadata::{
 };
 use treeharbor_storage::{ManagedStore, PreparedObject, TenantId};
 use uuid::Uuid;
+mod volume;
+use volume::BatchVolume;
 
 #[derive(Clone)]
 pub(crate) struct Backend {
     pub config: StorageConfig,
     pub permits: Arc<Semaphore>,
     pub read_permits: Arc<Semaphore>,
+    batch_volume: Option<Arc<BatchVolume>>,
 }
 impl Backend {
-    pub async fn open(mut config: StorageConfig, pool: &Pool<Database>) -> Result<Self> {
+    pub async fn open(
+        mut config: StorageConfig,
+        pool: &Pool<Database>,
+        mount: Option<&Path>,
+    ) -> Result<Self> {
         config.root = files::private_directory(&config.root)?;
+        let batch_volume = mount
+            .map(|path| BatchVolume::open(path, &config.root).map(Arc::new))
+            .transpose()?;
         let marker = config.root.join("backend-id");
         if !marker.try_exists()? {
             if fs::read_dir(&config.root)?.next().is_some() {
@@ -55,6 +65,7 @@ impl Backend {
             config,
             permits: Arc::new(Semaphore::new(2)),
             read_permits: Arc::new(Semaphore::new(2)),
+            batch_volume,
         })
     }
 }
@@ -243,7 +254,16 @@ pub(crate) async fn put(
     .await
     .map_err(|_| fail(500, "storage_error"))??;
     if route.object.is_none() {
-        return put_blobs(route, auth, store, objects, permit, pool).await;
+        return put_blobs(
+            route,
+            auth,
+            store,
+            objects,
+            permit,
+            pool,
+            backend.batch_volume,
+        )
+        .await;
     }
     let object = objects.pop().ok_or_else(|| fail(500, "storage_error"))?;
     let mut db = pool
@@ -286,8 +306,11 @@ pub(crate) async fn put(
     // Cancellation must not detach unbounded fsync workers: this owned permit
     // stays inside the blocking task until its IO actually stops.
     let (receipt, _permit) = tokio::task::spawn_blocking(move || {
-        store
-            .put(generation, &object)
+        let receipt = match backend.batch_volume {
+            Some(volume) => volume.put_one(&store, generation, &object),
+            None => store.put(generation, &object),
+        };
+        receipt
             .map(|receipt| (receipt, permit))
             .map_err(|_| fail(500, "storage_error"))
     })
@@ -319,6 +342,7 @@ async fn put_blobs(
     objects: Vec<PreparedObject>,
     permit: OwnedSemaphorePermit,
     pool: Pool<Database>,
+    volume: Option<Arc<BatchVolume>>,
 ) -> std::result::Result<serde_json::Value, Failure> {
     let purpose = if route.github {
         Purpose::Github
@@ -336,12 +360,17 @@ async fn put_blobs(
         .map_err(metadata)?;
     drop(db);
     let (tickets, receipts, _permit) = tokio::task::spawn_blocking(move || {
-        let receipts = tickets
+        let reserved = tickets
             .iter()
             .zip(&objects)
-            .map(|(ticket, object)| store.put(ticket.generation(), object))
-            .collect::<treeharbor_core::Result<Vec<_>>>()
-            .map_err(|_| fail(500, "storage_error"))?;
+            .map(|(ticket, object)| (ticket.generation(), object));
+        let receipts = match volume {
+            Some(volume) => volume.put_batch(&store, &reserved.collect::<Vec<_>>()),
+            None => reserved
+                .map(|(generation, object)| store.put(generation, object))
+                .collect(),
+        }
+        .map_err(|_| fail(500, "storage_error"))?;
         Ok::<_, Failure>((tickets, receipts, permit))
     })
     .await

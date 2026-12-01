@@ -149,7 +149,61 @@ impl ManagedStore {
     pub fn put(&self, generation: i64, object: &PreparedObject) -> Result<DurableObject> {
         let store = LocalStore::open(self.directory(generation)?, &self.tenant)?;
         store.write_verified_frame(object.id, &object.bytes)?;
-        Ok(DurableObject {
+        Ok(self.receipt(generation, object))
+    }
+
+    /// The caller holds an exclusive, verified ext4 mount and its writeback
+    /// error cursor from before staging. All data and names must be on that
+    /// filesystem. Only a successful second syncfs can mint receipts.
+    #[cfg(target_os = "linux")]
+    pub fn put_batch_on_volume(
+        &self,
+        items: &[(i64, &PreparedObject)],
+        volume: &fs::File,
+    ) -> Result<Vec<DurableObject>> {
+        use std::os::unix::fs::MetadataExt;
+        if !(1..=32).contains(&items.len()) {
+            return Err(Error::InvalidObject("source volume batch size"));
+        }
+        let device = volume.metadata().map_err(io_error)?.dev();
+        let check_device = |metadata: std::io::Result<std::fs::Metadata>| -> Result<()> {
+            if metadata.map_err(io_error)?.dev() != device {
+                return Err(Error::Storage(
+                    "source path left the dedicated volume".into(),
+                ));
+            }
+            Ok(())
+        };
+        let mut stores = BTreeMap::new();
+        let mut staged = Vec::with_capacity(items.len());
+        for &(generation, object) in items {
+            let store = match stores.entry(generation) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    entry.insert(LocalStore::open(self.directory(generation)?, &self.tenant)?)
+                }
+            };
+            let tmp = store.stage_frame(object.id, &object.bytes)?;
+            check_device(tmp.as_file().metadata())?;
+            staged.push(tmp);
+        }
+        // After this fence even a crash partway through placement can leave
+        // only fully written bytes at a canonical digest.
+        rustix::fs::syncfs(volume).map_err(|error| io_error(error.into()))?;
+        for (&(generation, object), tmp) in items.iter().zip(staged) {
+            let frame = stores[&generation].place_frame(object.id, &object.bytes, tmp)?;
+            check_device(frame.file.metadata())?;
+            check_device(fs::metadata(frame.parent))?;
+        }
+        rustix::fs::syncfs(volume).map_err(|error| io_error(error.into()))?;
+        Ok(items
+            .iter()
+            .map(|&(generation, object)| self.receipt(generation, object))
+            .collect())
+    }
+
+    fn receipt(&self, generation: i64, object: &PreparedObject) -> DurableObject {
+        DurableObject {
             tenant: self.tenant().into(),
             backend: self.backend.clone(),
             generation,
@@ -157,7 +211,7 @@ impl ManagedStore {
             kind: object.kind,
             length: object.length() as i64,
             references: object.references.clone(),
-        })
+        }
     }
     pub fn get(&self, generation: i64, id: ObjectId) -> Result<Object> {
         self.open_object(generation, id)?.read()

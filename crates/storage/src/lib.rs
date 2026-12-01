@@ -27,15 +27,19 @@ impl OpenedObject {
 
     /// Blocking, bounded IO. The coordinator must run this in its bounded IO pool.
     pub fn read(self) -> Result<Object> {
+        self.read_with_file().map(|(object, _)| object)
+    }
+
+    fn read_with_file(mut self) -> Result<(Object, File)> {
         let mut bytes = Vec::with_capacity(self.length as usize);
-        self.file
+        (&mut self.file)
             .take(self.length + 1)
             .read_to_end(&mut bytes)
             .map_err(io_error)?;
         if bytes.len() as u64 != self.length {
             return Err(Error::Storage("opened object length changed".into()));
         }
-        Object::decode_verified(self.id, &bytes)
+        Ok((Object::decode_verified(self.id, &bytes)?, self.file))
     }
 }
 
@@ -220,6 +224,12 @@ impl LocalStore {
 impl LocalStore {
     // Only callers that have canonicalized/hashed the bytes may use this path.
     fn write_verified_frame(&self, id: ObjectId, bytes: &[u8]) -> Result<()> {
+        let tmp = self.stage_frame(id, bytes)?;
+        tmp.as_file().sync_all().map_err(io_error)?;
+        self.place_frame(id, bytes, tmp)?.sync()
+    }
+
+    fn stage_frame(&self, id: ObjectId, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
         let path = self.path(id);
         let parent = path
             .parent()
@@ -227,19 +237,49 @@ impl LocalStore {
         ensure_private_dir(parent)?;
         let mut tmp = tempfile::NamedTempFile::new_in(&self.staging).map_err(io_error)?;
         tmp.write_all(bytes).map_err(io_error)?;
-        tmp.as_file().sync_all().map_err(io_error)?;
-        match tmp.persist_noclobber(&path) {
-            Ok(file) => file.sync_all().map_err(io_error)?,
+        Ok(tmp)
+    }
+
+    fn place_frame(
+        &self,
+        id: ObjectId,
+        bytes: &[u8],
+        tmp: tempfile::NamedTempFile,
+    ) -> Result<PlacedFrame> {
+        let mut path = self.path(id);
+        let (file, created) = match tmp.persist_noclobber(&path) {
+            Ok(file) => (file, true),
             Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
                 // Never repair corruption by overwriting an immutable address.
-                if self.get(id)?.encode()? != bytes {
+                let (existing, file) = self.open_object(id)?.read_with_file()?;
+                if existing.encode()? != bytes {
                     return Err(Error::InvalidObject("existing object differs"));
                 }
+                (file, false)
             }
             Err(error) => return Err(io_error(error.error)),
+        };
+        path.pop();
+        Ok(PlacedFrame {
+            file,
+            parent: path,
+            created,
+        })
+    }
+}
+
+struct PlacedFrame {
+    file: File,
+    parent: PathBuf,
+    created: bool,
+}
+
+impl PlacedFrame {
+    fn sync(self) -> Result<()> {
+        if self.created {
+            self.file.sync_all().map_err(io_error)?;
         }
-        sync_directory(parent)?;
-        Ok(())
+        sync_directory(&self.parent)
     }
 }
 

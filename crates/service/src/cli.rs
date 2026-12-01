@@ -150,6 +150,9 @@ enum Command {
         /// Opt in to the restricted agent HTTPS listener using a private config file.
         #[arg(long)]
         https_config: Option<PathBuf>,
+        /// Batch blob writeback on this private Linux ext4 mount containing only the storage root.
+        #[arg(long)]
+        dedicated_source_mount: Option<PathBuf>,
     },
     /// Trusted database administration; never expose this command to an agent.
     Admin {
@@ -1495,13 +1498,19 @@ pub async fn run(cli: Cli) -> Result<bool> {
         Command::Serve {
             config,
             https_config,
+            dedicated_source_mount,
         } => {
             let config = Config::load(&config)?;
             let mut terminate =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
             let mut interrupt =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
-            let server = Server::bind_with_https(config, https_config.as_deref()).await?;
+            let server = Server::bind_with_options(
+                config,
+                https_config.as_deref(),
+                dedicated_source_mount.as_deref(),
+            )
+            .await?;
             let mut status = json!({"status":"listening","socket":server.socket()});
             if let Some(address) = server.https_address() {
                 status["https"] = json!(address.to_string());

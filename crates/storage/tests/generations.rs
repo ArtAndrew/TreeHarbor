@@ -67,3 +67,34 @@ fn receipts_bind_durable_bytes_type_edges_tenant_and_backend() {
     assert!(other.get(4, receipt.id()).is_err());
     assert!(store.put(0, &prepared).is_err());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn rejected_volume_barrier_leaves_no_digest_names() {
+    use std::fs::File;
+    let root = root();
+    let store = ManagedStore::open(root.path(), TenantId::new("one").unwrap(), "local-1").unwrap();
+    let first = PreparedObject::new(&Object::Blob(b"first".to_vec())).unwrap();
+    let second = PreparedObject::new(&Object::Blob(b"second".to_vec())).unwrap();
+    // O_PATH identifies this device but cannot issue a writeback fence.
+    let invalid = File::from(
+        rustix::fs::open(
+            root.path(),
+            rustix::fs::OFlags::PATH,
+            rustix::fs::Mode::empty(),
+        )
+        .unwrap(),
+    );
+    assert!(
+        store
+            .put_batch_on_volume(&[(1, &first), (1, &second)], &invalid)
+            .is_err()
+    );
+    for object in [first, second] {
+        assert!(
+            matches!(store.get(1, object.id()), Err(Error::MissingObject(id)) if id == object.id())
+        );
+    }
+    let staging = root.path().join("managed-v1/1/staging/one");
+    assert_eq!(std::fs::read_dir(staging).unwrap().count(), 0);
+}
