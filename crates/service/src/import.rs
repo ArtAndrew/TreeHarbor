@@ -174,7 +174,11 @@ enum BatchReceipt {
     Rejected,
 }
 
-fn batch_receipt(reply: &Reply, blobs: &[(ObjectId, Vec<u8>)]) -> Result<BatchReceipt> {
+fn batch_receipt(
+    reply: &Reply,
+    headers: &hyper::HeaderMap,
+    blobs: &[(ObjectId, Vec<u8>)],
+) -> Result<BatchReceipt> {
     if !reply.status.is_success() {
         return Ok(
             if reply.status.as_u16() == 404 && reply.body["error"]["code"] == "not_found" {
@@ -190,12 +194,20 @@ fn batch_receipt(reply: &Reply, blobs: &[(ObjectId, Vec<u8>)]) -> Result<BatchRe
     {
         return Err(Error::Http);
     }
-    let next_limit = result["max_batch_objects"]
-        .as_u64()
-        .filter(|&n| n >= source_batch::LEGACY_MAX_OBJECTS as u64)
-        .map_or(source_batch::LEGACY_MAX_OBJECTS, |n| {
-            n.min(source_batch::MAX_OBJECTS as u64) as usize
-        });
+    let all_hints = headers.get_all(source_batch::LIMIT_HEADER);
+    let mut hints = all_hints.iter();
+    let next_limit = match (hints.next(), hints.next()) {
+        (Some(hint), None) => hint
+            .to_str()
+            .ok()
+            .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|&n| n >= source_batch::LEGACY_MAX_OBJECTS)
+            .map_or(source_batch::LEGACY_MAX_OBJECTS, |n| {
+                n.min(source_batch::MAX_OBJECTS)
+            }),
+        _ => source_batch::LEGACY_MAX_OBJECTS,
+    };
     Ok(BatchReceipt::Stored { next_limit })
 }
 
@@ -244,7 +256,7 @@ impl UploadFrames<'_> {
     ) -> Result<Option<Reply>> {
         if blobs.len() > 1 && *batch_limit > 1 {
             blobs.sort_unstable_by_key(|frame| frame.0);
-            let reply = client::send_source_blobs(
+            let (reply, headers) = client::send_source_blobs(
                 self.socket,
                 self.credential,
                 self.upload,
@@ -253,7 +265,7 @@ impl UploadFrames<'_> {
                 self.purpose,
             )
             .await?;
-            match batch_receipt(&reply, blobs)? {
+            match batch_receipt(&reply, &headers, blobs)? {
                 BatchReceipt::Stored { next_limit } => {
                     *batch_limit = next_limit;
                     blobs.clear();
@@ -539,38 +551,54 @@ mod batch_tests {
         let object = Object::Blob(vec![1]);
         let id = object.id().unwrap();
         let frames = vec![(id, object.encode().unwrap())];
+        let mut headers = hyper::HeaderMap::new();
         let mut reply = Reply {
             status: StatusCode::OK,
             body: json!({"version":1,"result":{"state":"stored","objects":[id.to_string()]}}),
         };
         assert!(matches!(
-            batch_receipt(&reply, &frames),
+            batch_receipt(&reply, &headers, &frames),
             Ok(BatchReceipt::Stored { next_limit: 32 })
         ));
         for (hint, expected) in [
-            (json!(128), 128),
-            (json!(64), 64),
-            (json!(256), 128),
-            (json!("128"), 32),
-            (json!(0), 32),
-            (json!(-1), 32),
+            ("128", 128),
+            ("64", 64),
+            ("256", 128),
+            ("128, 128", 32),
+            ("+128", 32),
+            ("0", 32),
+            ("-1", 32),
+            ("", 32),
         ] {
-            reply.body["result"]["max_batch_objects"] = hint;
+            headers.insert(
+                source_batch::LIMIT_HEADER,
+                hyper::header::HeaderValue::from_static(hint),
+            );
             assert!(
-                matches!(batch_receipt(&reply, &frames), Ok(BatchReceipt::Stored { next_limit }) if next_limit == expected)
+                matches!(batch_receipt(&reply, &headers, &frames), Ok(BatchReceipt::Stored { next_limit }) if next_limit == expected)
             );
         }
+        headers.insert(source_batch::LIMIT_HEADER, 128_u16.into());
+        headers.append(source_batch::LIMIT_HEADER, 128_u16.into());
+        assert!(matches!(
+            batch_receipt(&reply, &headers, &frames),
+            Ok(BatchReceipt::Stored { next_limit: 32 })
+        ));
+        headers.insert(source_batch::LIMIT_HEADER, 128_u16.into());
         reply.body["result"]["objects"] = json!([]);
-        assert!(matches!(batch_receipt(&reply, &frames), Err(Error::Http)));
+        assert!(matches!(
+            batch_receipt(&reply, &headers, &frames),
+            Err(Error::Http)
+        ));
         reply.body = json!({"error":{"code":"not_found"}});
         reply.status = StatusCode::NOT_FOUND;
         assert!(matches!(
-            batch_receipt(&reply, &frames),
+            batch_receipt(&reply, &headers, &frames),
             Ok(BatchReceipt::Unsupported)
         ));
         reply.status = StatusCode::SERVICE_UNAVAILABLE;
         assert!(matches!(
-            batch_receipt(&reply, &frames),
+            batch_receipt(&reply, &headers, &frames),
             Ok(BatchReceipt::Rejected)
         ));
     }

@@ -34,9 +34,10 @@ This request contains one empty blob. Spaces are for readability.
 
 Success returns `{"version":1,"result":{"objects":[...],"state":"stored"}}`.
 The array contains the exact `sha256:...` object IDs in request order. A
-server accepting up to 128 frames also returns `result.max_batch_objects: 128`.
-The client validates the full receipt before using that count. A missing or
-invalid hint keeps the 32-frame limit. Higher advertised limits are capped at
+server accepting up to 128 frames includes the HTTP response header
+`X-TreeHarbor-Max-Batch-Objects: 128`. The client validates the full JSON
+receipt before using that count. An absent, repeated or malformed header
+keeps the 32-frame limit. Higher advertised limits are capped at
 128. Restarting an import starts negotiation again. At most one request from
 each importer is in flight at a time.
 
