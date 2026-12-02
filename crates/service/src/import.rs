@@ -214,7 +214,18 @@ fn batch_receipt(
 struct SourceFrame {
     id: ObjectId,
     is_blob: bool,
+    references: Vec<(ObjectId, u8)>,
     frame: Vec<u8>,
+}
+
+impl SourceFrame {
+    fn independent_of(&self, next: &Self) -> bool {
+        !self.is_blob
+            && !next.is_blob
+            && self.id != next.id
+            && !self.references.iter().any(|(id, _)| *id == next.id)
+            && !next.references.iter().any(|(id, _)| *id == self.id)
+    }
 }
 
 // Decode a short run on one blocking worker. One large object is always allowed
@@ -222,6 +233,7 @@ struct SourceFrame {
 fn read_frames(
     store: &impl ObjectStore,
     ids: &[ObjectId],
+    parallel: bool,
 ) -> treeharbor_core::Result<Vec<SourceFrame>> {
     let mut frames = Vec::with_capacity(ids.len());
     let mut bytes = 0;
@@ -232,6 +244,11 @@ fn read_frames(
         frames.push(SourceFrame {
             id,
             is_blob: matches!(object, Object::Blob(_)),
+            references: if parallel {
+                object.references()
+            } else {
+                Vec::new()
+            },
             frame,
         });
         if bytes >= source_batch::MAX_BYTES {
@@ -320,6 +337,18 @@ impl UploadFrames<'_> {
         store: Arc<impl ObjectStore + Send + Sync + 'static>,
         retained: &BTreeSet<ObjectId>,
     ) -> Result<Option<Reply>> {
+        let parallel = std::env::var_os("TREEHARBOR_EXPERIMENTAL_PARALLEL_SOURCE_PUT")
+            .is_some_and(|value| value == "1");
+        self.send_frames(ids, store, retained, parallel).await
+    }
+
+    async fn send_frames(
+        &self,
+        ids: Vec<ObjectId>,
+        store: Arc<impl ObjectStore + Send + Sync + 'static>,
+        retained: &BTreeSet<ObjectId>,
+        parallel: bool,
+    ) -> Result<Option<Reply>> {
         let mut blobs = Vec::with_capacity(source_batch::LEGACY_MAX_OBJECTS);
         let mut bytes = source_batch::HEADER_BYTES;
         let mut batch_limit = source_batch::LEGACY_MAX_OBJECTS;
@@ -330,12 +359,19 @@ impl UploadFrames<'_> {
             let count = remaining.len().min(source_batch::LEGACY_MAX_OBJECTS);
             let window = remaining[..count].to_vec();
             let reader = Arc::clone(&store);
-            let frames = tokio::task::spawn_blocking(move || read_frames(reader.as_ref(), &window))
-                .await
-                .map_err(|_| Error::ImportWorker)?
-                .map_err(crate::pack::Error::Object)?;
+            let frames = tokio::task::spawn_blocking(move || {
+                read_frames(reader.as_ref(), &window, parallel)
+            })
+            .await
+            .map_err(|_| Error::ImportWorker)?
+            .map_err(crate::pack::Error::Object)?;
             remaining = &remaining[frames.len()..];
-            for SourceFrame { id, is_blob, frame } in frames {
+            let mut frames = frames.into_iter().peekable();
+            while let Some(current) = frames.next() {
+                let partner = frames.next_if(|next| parallel && current.independent_of(next));
+                let SourceFrame {
+                    id, is_blob, frame, ..
+                } = current;
                 let size = source_batch::LENGTH_BYTES + frame.len();
                 if batch_limit > 1
                     && is_blob
@@ -358,7 +394,26 @@ impl UploadFrames<'_> {
                     }
                     bytes = source_batch::HEADER_BYTES;
                 }
-                if let Some(rejection) = self.send_one(id, frame).await? {
+                if let Some(partner) = partner {
+                    // Wait for both receipts even if one fails. A retry can replay the same
+                    // upload, and the next dependent frame must see both memberships.
+                    let (first, second) = tokio::join!(
+                        self.send_one(id, frame),
+                        self.send_one(partner.id, partner.frame),
+                    );
+                    let mut retry_finish = None;
+                    for rejection in [first?, second?].into_iter().flatten() {
+                        if rejection.status.as_u16() != 409
+                            || rejection.body["error"]["code"] != "upload_state_changed"
+                        {
+                            return Ok(Some(rejection));
+                        }
+                        retry_finish = Some(rejection);
+                    }
+                    if retry_finish.is_some() {
+                        return Ok(retry_finish);
+                    }
+                } else if let Some(rejection) = self.send_one(id, frame).await? {
                     return Ok(Some(rejection));
                 }
             }

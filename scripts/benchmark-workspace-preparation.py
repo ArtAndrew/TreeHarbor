@@ -604,6 +604,7 @@ with tempfile.TemporaryDirectory(prefix='th-import-') as tmp, ExitStack() as pla
             if args.cow_max_images is not None:
                 lower = {image for mount in source_volumes for image in (mount / 'source/images').glob('*/image')}
                 report['treeharbor_source_max_images'] = args.cow_max_images
+                report['treeharbor_parallel_source_put_enabled'] = os.environ.get('TREEHARBOR_EXPERIMENTAL_PARALLEL_SOURCE_PUT') == '1'
                 report['treeharbor_revision_seed_enabled'] = os.environ.get('TREEHARBOR_EXPERIMENTAL_COW_REVISION_SEED') == '1'
                 report['setup']['treeharbor_revision_seed_allocated_bytes'] = sum(
                     allocated(seed, exclude_git=False) for mount in source_volumes

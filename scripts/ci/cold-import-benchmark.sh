@@ -131,6 +131,9 @@ for label in baseline-1 candidate-1 candidate-2 baseline-2; do
     echo "Measuring $label"
     seed=0
     if [[ $label == candidate-* && ${TEST_REVISION_SEED:-false} == true ]]; then seed=1; fi
+    parallel_frames=0
+    if [[ $label == candidate-* && ${TEST_PARALLEL_FRAMES:-false} == true ]]; then parallel_frames=1; fi
+    TREEHARBOR_EXPERIMENTAL_PARALLEL_SOURCE_PUT="$parallel_frames" \
     TREEHARBOR_EXPERIMENTAL_COW_REVISION_SEED="$seed" TMPDIR="$run/tmp" python3 "$candidate/scripts/benchmark-workspace-preparation.py" --packed-git-import \
         --binary "$tree/$build/treeharbor" --psql "$root/psql" --database-url-file "$root/database.url" \
         --repository "$root/fixture" --revision "$first" --next-revision "$child" --output "$output/$label.json" \
