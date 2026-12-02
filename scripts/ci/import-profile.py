@@ -116,7 +116,7 @@ def sql_stats(container, database):
                coalesce(substring(lower(query) from '(th_[a-z_]+)'), 'other') AS relation,
                sum(calls)::bigint calls, sum(total_exec_time)/1000 AS exec_s,
                sum(total_plan_time)/1000 AS plan_s
-        FROM pg_stat_statements WHERE dbid = '{database}'::regdatabase
+        FROM pg_stat_statements WHERE dbid = (SELECT oid FROM pg_database WHERE datname = '{database}')
         GROUP BY 1,2 ORDER BY sum(total_exec_time) DESC
       ) t"""
     return json.loads(psql(container, query))
