@@ -40,6 +40,18 @@ cleanup() {
 trap cleanup EXIT
 
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+case ${BENCH_FIXTURE:-synthetic} in
+treeharbor-history)
+    first=d170e13a3236e025dbddb0c6deed8d708a02e0e1
+    child=20fa5ec3442c44c94100816867fb5dc394a91868
+    git init --quiet --bare --initial-branch=main "$root/fixture"
+    git -C "$root/fixture" fetch --quiet --no-tags https://github.com/ArtAndrew/TreeHarbor.git "$child:refs/heads/main"
+    test "$(git -C "$root/fixture" rev-parse "$child^")" = "$first"
+    test "$(git -C "$root/fixture" rev-list --count "$child")" = 312
+    read_path=(--read-path crates/service/src/main.rs)
+    ;;
+synthetic)
+    read_path=()
 first=$(python3 "$candidate/scripts/create-preparation-fixture.py" "$root/fixture" --modules 64 --files-per-module 128)
 test "$first" = d2784632f690f8e2a226f0f4e084f7bd9f44bcc1
 python3 - "$root/fixture" <<'PY'
@@ -62,6 +74,9 @@ GIT_AUTHOR_DATE='2026-11-10T07:00:00Z' GIT_COMMITTER_DATE='2026-11-10T07:00:00Z'
     git -C "$root/fixture" -c core.hooksPath=/dev/null commit -qam 'Edit eight files for the revision change fixture'
 child=$(git -C "$root/fixture" rev-parse HEAD)
 test "$child" = 43c4be83b4145f8d1dee7fbd1b6f195162d5162f
+    ;;
+*) echo "Unknown benchmark fixture" >&2; exit 2 ;;
+esac
 jq -n --arg baseline "$(git -C "$baseline" rev-parse HEAD)" --arg candidate "$(git -C "$candidate" rev-parse HEAD)" \
     --arg baseline_binary "$(sha256sum "$baseline/$build/treeharbor" | cut -d' ' -f1)" \
     --arg candidate_binary "$(sha256sum "$candidate/$build/treeharbor" | cut -d' ' -f1)" \
@@ -119,7 +134,7 @@ for label in baseline-1 candidate-1 candidate-2 baseline-2; do
     TREEHARBOR_EXPERIMENTAL_COW_REVISION_SEED="$seed" TMPDIR="$run/tmp" python3 "$candidate/scripts/benchmark-workspace-preparation.py" --packed-git-import \
         --binary "$tree/$build/treeharbor" --psql "$root/psql" --database-url-file "$root/database.url" \
         --repository "$root/fixture" --revision "$first" --next-revision "$child" --output "$output/$label.json" \
-        --concurrency 4 --iterations 6 --seed 721 --git-checkout-workers 2 --volume-limit-bytes 268435456 \
+        "${read_path[@]}" --concurrency 4 --iterations 6 --seed 721 --git-checkout-workers 2 --volume-limit-bytes 268435456 \
         "${slots[@]}" --cow-shared-node --cow-driver "$helper" --cow-max-images 2 --cow-source-volume "$run/source"
     expected=$(jq -er --arg variant "${label%-*}" '.[$variant].binary_sha256' "$output/host.json")
     jq -e --arg expected "$expected" '.binary_sha256 == $expected' "$output/$label.json" >/dev/null
