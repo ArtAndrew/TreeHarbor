@@ -1,0 +1,277 @@
+{
+  "pinned_git": "d170e13a3236e025dbddb0c6deed8d708a02e0e1",
+  "path": "crates/service/src/main.rs",
+  "simultaneous_workspaces": 2,
+  "fixture_commits": 311,
+  "fixture_files": 1414,
+  "common_local_mirror_s": 0.258312,
+  "git": "git version 2.56.1",
+  "previous_core": "treeharbor 0.1.41-alpha.1",
+  "candidate_core": "treeharbor 0.1.42-alpha.1",
+  "git_before": {
+    "workspaces_ready_s": 0.079961,
+    "write_s": {
+      "a": 0.080829,
+      "b": 0.080909
+    },
+    "both_commits_saved_s": 0.220995,
+    "cleanup_s": 0.176478,
+    "total_through_cleanup_s": 0.397473,
+    "verified_retained_commits": {
+      "a": "64f18506a536fbeeb0b968c37d1093d63138bbed",
+      "b": "64444b1d946e5262a60a480fbd4aecd15751f323"
+    }
+  },
+  "clean_samples": [
+    {
+      "variant": "baseline",
+      "workspaces_ready_s": 0.227221,
+      "write_s": {
+        "a": 0.228301,
+        "b": 0.228259
+      },
+      "capture_s": 0.601193,
+      "workspace_cleanup_s": 0.110386,
+      "layers_deleted_at_s": 87.52571,
+      "native_counts_after_capture": {
+        "complete_items": 0,
+        "bases": 0,
+        "runs": 0,
+        "changes": 0,
+        "versions": 0
+      },
+      "import_stages": {
+        "bundle_s": 0.036013,
+        "bundle_and_conversion_s": 4.447897,
+        "bundle_bytes": 5964400,
+        "receipt_s": 86.983409
+      },
+      "source_receipt_s": 86.983409,
+      "both_changesets_saved_s": 87.415303,
+      "replay_and_remove_capture_completed_s": 87.708582,
+      "native_base": "native:sha256:ff6e569eef6effca3c8c41292a6a0398f00e6596b851666d70e8425d69fd05db",
+      "result_snapshots": [
+        "sha256:cddd61b8bb2e6e4f47e0b4bbdbb8e1fe9dea98ddacd856e801514a9e31beb6ee",
+        "sha256:a110f6486531fd3f2b2d6bff090fbfa2b06bc9e349ed97c534590119ad8245be"
+      ],
+      "after_replay": {
+        "complete_items": 7946,
+        "bases": 1,
+        "runs": 2,
+        "changes": 2,
+        "versions": 2
+      }
+    },
+    {
+      "variant": "candidate",
+      "workspaces_ready_s": 0.212657,
+      "write_s": {
+        "a": 0.213682,
+        "b": 0.213744
+      },
+      "capture_s": 0.56796,
+      "workspace_cleanup_s": 0.209597,
+      "layers_deleted_at_s": 11.236419,
+      "native_counts_after_capture": {
+        "complete_items": 0,
+        "bases": 0,
+        "runs": 0,
+        "changes": 0,
+        "versions": 0
+      },
+      "import_stages": {
+        "bundle_s": 0.036258,
+        "bundle_and_conversion_s": 4.064588,
+        "bundle_bytes": 5964400,
+        "receipt_s": 10.587262
+      },
+      "source_receipt_s": 10.587262,
+      "both_changesets_saved_s": 11.026802,
+      "replay_and_remove_capture_completed_s": 11.41724,
+      "native_base": "native:sha256:ff6e569eef6effca3c8c41292a6a0398f00e6596b851666d70e8425d69fd05db",
+      "result_snapshots": [
+        "sha256:cddd61b8bb2e6e4f47e0b4bbdbb8e1fe9dea98ddacd856e801514a9e31beb6ee",
+        "sha256:a110f6486531fd3f2b2d6bff090fbfa2b06bc9e349ed97c534590119ad8245be"
+      ],
+      "after_replay": {
+        "complete_items": 7946,
+        "bases": 1,
+        "runs": 2,
+        "changes": 2,
+        "versions": 2
+      }
+    },
+    {
+      "variant": "candidate",
+      "workspaces_ready_s": 0.196718,
+      "write_s": {
+        "a": 0.197675,
+        "b": 0.197749
+      },
+      "capture_s": 0.554998,
+      "workspace_cleanup_s": 0.209727,
+      "layers_deleted_at_s": 10.933395,
+      "native_counts_after_capture": {
+        "complete_items": 0,
+        "bases": 0,
+        "runs": 0,
+        "changes": 0,
+        "versions": 0
+      },
+      "import_stages": {
+        "bundle_s": 0.036262,
+        "bundle_and_conversion_s": 4.044171,
+        "bundle_bytes": 5964400,
+        "receipt_s": 10.290196
+      },
+      "source_receipt_s": 10.290196,
+      "both_changesets_saved_s": 10.723649,
+      "replay_and_remove_capture_completed_s": 11.116344,
+      "native_base": "native:sha256:ff6e569eef6effca3c8c41292a6a0398f00e6596b851666d70e8425d69fd05db",
+      "result_snapshots": [
+        "sha256:cddd61b8bb2e6e4f47e0b4bbdbb8e1fe9dea98ddacd856e801514a9e31beb6ee",
+        "sha256:a110f6486531fd3f2b2d6bff090fbfa2b06bc9e349ed97c534590119ad8245be"
+      ],
+      "after_replay": {
+        "complete_items": 7946,
+        "bases": 1,
+        "runs": 2,
+        "changes": 2,
+        "versions": 2
+      }
+    },
+    {
+      "variant": "baseline",
+      "workspaces_ready_s": 0.22502,
+      "write_s": {
+        "a": 0.226053,
+        "b": 0.226016
+      },
+      "capture_s": 0.572067,
+      "workspace_cleanup_s": 0.109014,
+      "layers_deleted_at_s": 64.063325,
+      "native_counts_after_capture": {
+        "complete_items": 0,
+        "bases": 0,
+        "runs": 0,
+        "changes": 0,
+        "versions": 0
+      },
+      "import_stages": {
+        "bundle_s": 0.03579,
+        "bundle_and_conversion_s": 4.082495,
+        "bundle_bytes": 5964400,
+        "receipt_s": 63.522375
+      },
+      "source_receipt_s": 63.522375,
+      "both_changesets_saved_s": 63.954292,
+      "replay_and_remove_capture_completed_s": 64.241183,
+      "native_base": "native:sha256:ff6e569eef6effca3c8c41292a6a0398f00e6596b851666d70e8425d69fd05db",
+      "result_snapshots": [
+        "sha256:cddd61b8bb2e6e4f47e0b4bbdbb8e1fe9dea98ddacd856e801514a9e31beb6ee",
+        "sha256:a110f6486531fd3f2b2d6bff090fbfa2b06bc9e349ed97c534590119ad8245be"
+      ],
+      "after_replay": {
+        "complete_items": 7946,
+        "bases": 1,
+        "runs": 2,
+        "changes": 2,
+        "versions": 2
+      }
+    }
+  ],
+  "candidate_sha256": "89e339c7bc31773967508ecd0d668e684b83c656847dccc1be8abee4ede7be4d",
+  "baseline_sha256": "ccf76fd0c46d6fbc570187279382e9e25901b1b4178e8ad5861b1139330f05cc",
+  "early_full_tree": {
+    "workspaces_ready_s": 0.216796,
+    "write_s": {
+      "a": 0.217613,
+      "b": 0.217941
+    },
+    "capture_s": 0.586291,
+    "workspace_cleanup_s": 0.261042,
+    "layers_deleted_at_s": 0.904622,
+    "native_counts_after_capture": {
+      "complete_items": 0,
+      "bases": 0,
+      "runs": 0,
+      "changes": 0,
+      "versions": 0
+    },
+    "import_stages": {
+      "bundle_s": 0.035821,
+      "bundle_and_conversion_s": 4.068293,
+      "bundle_bytes": 5964400,
+      "sigkill_s": 4.606158,
+      "exit_signal": "SIGKILL",
+      "after_kill": {
+        "complete_items": 256,
+        "bases": 0,
+        "runs": 0,
+        "changes": 0,
+        "versions": 0
+      },
+      "upload": "e7736276-990b-44a6-b0c8-541ad6c0ee1a"
+    },
+    "source_receipt_s": 10.902974,
+    "both_changesets_saved_s": 11.326449,
+    "replay_and_remove_capture_completed_s": 11.501509,
+    "native_base": "native:sha256:ff6e569eef6effca3c8c41292a6a0398f00e6596b851666d70e8425d69fd05db",
+    "result_snapshots": [
+      "sha256:cddd61b8bb2e6e4f47e0b4bbdbb8e1fe9dea98ddacd856e801514a9e31beb6ee",
+      "sha256:a110f6486531fd3f2b2d6bff090fbfa2b06bc9e349ed97c534590119ad8245be"
+    ],
+    "after_replay": {
+      "complete_items": 7946,
+      "bases": 1,
+      "runs": 2,
+      "changes": 2,
+      "versions": 2
+    },
+    "exports": [
+      {
+        "lane": "a",
+        "git_head": "48ff295c5c075f370dc0e79a06d918540bb4519f",
+        "git_parent": "d170e13a3236e025dbddb0c6deed8d708a02e0e1",
+        "change": "69607221-d048-4591-b231-5bbcc7f74559",
+        "run": "241c60b5-b51d-48e6-9cd7-6a0dcf1e7f3f",
+        "workspace": "72fc8921-a169-42ae-8590-5cd78cb30929",
+        "version": 1,
+        "snapshot": "sha256:cddd61b8bb2e6e4f47e0b4bbdbb8e1fe9dea98ddacd856e801514a9e31beb6ee",
+        "sha256": "9e080073e96c59bc554335b6b669bcdc90ab0bf448c980e5d2862588ac371b1b"
+      },
+      {
+        "lane": "b",
+        "git_head": "1d39a99746ba5f095213387ac771363ce993d4e4",
+        "git_parent": "d170e13a3236e025dbddb0c6deed8d708a02e0e1",
+        "change": "c05b158f-35a0-42b4-8ef5-27a94cb81888",
+        "run": "d54f8ea5-3c11-4b8d-bf81-10b9432bda9f",
+        "workspace": "412622bb-ccdd-4341-9540-5f2efc9884cc",
+        "version": 1,
+        "snapshot": "sha256:a110f6486531fd3f2b2d6bff090fbfa2b06bc9e349ed97c534590119ad8245be",
+        "sha256": "eb15defb5cf12959466b986bc93ddaee3f25b8c00b8593829edfe0279b52a8b8"
+      }
+    ],
+    "both_exports_verified_s": 45.156841
+  },
+  "git_after": {
+    "workspaces_ready_s": 0.080834,
+    "write_s": {
+      "a": 0.081716,
+      "b": 0.081777
+    },
+    "both_commits_saved_s": 0.212784,
+    "cleanup_s": 0.163967,
+    "total_through_cleanup_s": 0.376751,
+    "verified_retained_commits": {
+      "a": "04f2aedafabde0597b2b9934a3beaf90392199e3",
+      "b": "d438401a85bd624d2609776fe8adeae0c03cca03"
+    }
+  },
+  "conditions": "One Linux ARM64 runner, local Git mirror and warm OS page cache. Each TreeHarbor trial starts with a provisioned service, empty repository database and fresh object store. Full-file Git worktrees with durable branch commits bracket the trials. The cold native timer includes bundling, conversion, upload, capture and acceptance of both edits. The crash trial also deletes both views and restarts the service before native acceptance. Network fetch, provisioning and builds are outside these times.",
+  "changeset_seconds_saved_per_pair": [
+    76.388501,
+    53.230643
+  ],
+  "checkout_sha": "0244e669758a126082ae436d8f23484dd59c98fa"
+}

@@ -1,5 +1,9 @@
 # Implementation status
 
+## 0.1.42-alpha.1 — batch related objects during a local history import
+
+The Rust client and service support dependency-ordered batches for local full-pack imports. A client can resume its upload against an older service. Each acknowledged group has checked object identities, durable bytes and a committed record of its dependencies. The importer finishes the native base before the submission controller can record a ChangeSet. [Wire format and retry behavior](source-blob-batches.md#upload-a-group-of-related-frames) · [Two-worker timings, interruption and Git exports](benchmarks/import-changesets-v042.md).
+
 ## 0.1.41-alpha.1 — start two full-tree edits before history import finishes
 
 The [early full-tree controller](../examples/early-tree/README.md) gives two Linux workers private writable views from a pinned Git commit. Each can edit one declared file anywhere in the supported tree. A stopped pair can be captured on persistent disk while history imports. After import resumes, the service saves each edit as a separate ChangeSet with its original run and base.

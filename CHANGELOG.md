@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.42-alpha.1 — save two agent edits sooner on a cold import
+
+The local full-pack importer now sends related source objects together. A directory can travel in the same request as the files it references. Each object keeps its checksum and durable storage. The server verifies dependencies before it acknowledges the group. Existing upload journals can resume after a restart. [Comparison with 0.1.41 and Git worktrees](docs/benchmarks/import-changesets-v042.md) · [Upgrade from 0.1.41](docs/release-packaging.md#upgrade-from-0141-alpha1).
+
 ## 0.1.41-alpha.1 — start two full-tree edits before history import finishes
 
 The [early full-tree controller](examples/early-tree/README.md) gives two Linux workers private writable views from a pinned Git commit. Each can edit one declared file anywhere in the supported tree. A stopped pair can be captured on persistent disk while history imports. After import resumes, the service saves each edit as a separate ChangeSet with its original run and base.
