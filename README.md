@@ -42,17 +42,17 @@ The diff goes from `alpha` to `alpha + beta`. [Inspect a sample without running 
 
 **Linux alpha.** Signed packages are available for AMD64 and ARM64. Start with a test repository. Connected needs PostgreSQL, an object store, a node and a GitHub App. The reference deployment uses gVisor to isolate agent processes. Only the publisher holds the GitHub App credential. [Deployment diagram](docs/connected-pr-preview.md#system-layout) · [Release history](https://github.com/ArtAndrew/TreeHarbor/releases)
 
-## How fast is the first edit?
+## How long until two edits are saved?
 
-Two workers read `Cargo.toml` and edit `crates/service/src/main.rs` in TreeHarbor’s own repository (311 commits, 1,414 files). The previous full-tree workflow in 0.1.40 waited **76.226 s** just for native import. With the early full-tree controller both edits finished in **0.238 s** while that import was still running.
+Two workers read `Cargo.toml` and independently edit `crates/service/src/main.rs` in TreeHarbor’s own Git history. With a fresh native store, **0.1.42 cut the wait for both saved ChangeSets by 83–87%** compared with 0.1.41. The importer now sends directories together with their dependencies.
 
-| From task start | TreeHarbor, clean import | Cached Git worktrees |
-| --- | ---: | ---: |
-| Both workers have edited the file | 0.238 s | 0.080–0.083 s |
-| Both edits captured on the controller's disk | 0.590 s | — |
-| Both native ChangeSets or Git branch commits recorded | 76.602 s | 0.219–0.250 s |
+| From task start | TreeHarbor 0.1.41 | TreeHarbor 0.1.42 | Cached Git worktrees |
+| --- | ---: | ---: | ---: |
+| Both workers have edited the file | 0.23 s | 0.20–0.21 s | 0.08 s |
+| Both edits captured on the controller’s disk | 0.57–0.60 s | 0.55–0.57 s | — |
+| Both ChangeSets or branch commits saved | **64.0–87.4 s** | **10.7–11.0 s** | **0.21–0.22 s** |
 
-Git won both time comparisons on this repository. The native import still took about 76 s in both versions. TreeHarbor kept two independent run-linked changes after the workspaces were deleted and the importer was killed. In that separate recovery run both native ChangeSets were recorded by **74.508 s**. Both exports had the pinned Git parent and the expected edit. Source was local on one ARM64 runner; the native stores started empty. [Run, raw samples and reproduction](docs/benchmarks/full-tree-changesets-arm64-20261202.md).
+Git worktrees were faster on this cold import. Both versions ran twice on one Linux ARM64 runner against the same local mirror (311 commits, 1,414 files). In a separate run, the importer was killed and both workspaces were deleted. After restart, both ChangeSets exported with the original Git parent and the exact edits. [Method, timings and raw data](docs/benchmarks/import-changesets-v042.md) · [Signed-package results](https://github.com/ArtAndrew/TreeHarbor/releases/tag/v0.1.42-alpha.1).
 
 A different workload favors reuse: on an already prepared 8,195-file revision, four file-only TreeHarbor workspaces reached their first reads in **0.20–0.21 s** versus **0.34 s** for Git worktrees. Git won the full 13-batch sequence including setup and a revision change. [Earlier benchmark](docs/benchmarks/revision-cache-arm64-20261202.md)
 

@@ -55,8 +55,12 @@ jobs:
           else
             bash scripts/ci/install-verified-alpha.sh "$CANDIDATE" "$RUNNER_TEMP/candidate"
             examples="$RUNNER_TEMP/candidate/lib/treeharbor/${CANDIDATE#v}/examples"
+            tag_source=$(git rev-parse --verify "refs/tags/${CANDIDATE}^{commit}")
+            mkdir "$RUNNER_TEMP/expected-examples"
+            git archive "$tag_source" examples/early-checkout examples/early-tree |
+              tar -xf - -C "$RUNNER_TEMP/expected-examples"
             for example in early-checkout early-tree; do
-              diff -qr --exclude='__pycache__' "examples/$example" "$examples/$example"
+              diff -qr --exclude='__pycache__' "$RUNNER_TEMP/expected-examples/examples/$example" "$examples/$example"
             done
             echo "TH_EXAMPLES=$examples" >> "$GITHUB_ENV"
           fi

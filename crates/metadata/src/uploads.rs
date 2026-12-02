@@ -626,6 +626,8 @@ impl Metadata {
                 {
                     return Err(Error::ReceiptMismatch);
                 }
+                // Preserve membership errors on the legacy route, then verify
+                // the referenced generations again under the catalogue locks.
                 membership(&tx, s, upload, receipt.references()).await?;
                 publish_in(&tx, &ticket.lease, receipt).await?;
                 membership(&tx, s, upload, receipt.references()).await?;

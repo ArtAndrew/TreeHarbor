@@ -1,0 +1,819 @@
+{
+  "package": "treeharbor 0.1.41-alpha.1",
+  "git_commit": "d170e13a3236e025dbddb0c6deed8d708a02e0e1",
+  "direct": {
+    "native_revision": "native:sha256:ff6e569eef6effca3c8c41292a6a0398f00e6596b851666d70e8425d69fd05db",
+    "bundle_s": 0.035711,
+    "bundle_and_conversion_s": 4.124662,
+    "bundle_bytes": 5964400,
+    "client_wall_s": 66.30095387900002,
+    "postgres": [
+      {
+        "verb": "INSERT",
+        "relation": "th_object_edges",
+        "calls": 3843,
+        "exec_s": 1.594085229999998,
+        "plan_s": 0.06888268900000007
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_source_upload_items",
+        "calls": 16429,
+        "exec_s": 1.120100663999996,
+        "plan_s": 0.9769522359999985
+      },
+      {
+        "verb": "UPDATE",
+        "relation": "th_objects",
+        "calls": 8215,
+        "exec_s": 0.9943936219999996,
+        "plan_s": 0.26564331100000016
+      },
+      {
+        "verb": "INSERT",
+        "relation": "th_objects",
+        "calls": 4371,
+        "exec_s": 0.36514925399999965,
+        "plan_s": 0.05300934900000006
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_repositories",
+        "calls": 34978,
+        "exec_s": 0.361179406,
+        "plan_s": 0.9112934449999998
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_access_tokens",
+        "calls": 34983,
+        "exec_s": 0.33363465400000053,
+        "plan_s": 1.1599108799999995
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_objects",
+        "calls": 8315,
+        "exec_s": 0.32683591600000067,
+        "plan_s": 0.29665526500000045
+      },
+      {
+        "verb": "INSERT",
+        "relation": "th_source_upload_items",
+        "calls": 4371,
+        "exec_s": 0.3016437990000004,
+        "plan_s": 0.04718296800000006
+      },
+      {
+        "verb": "UPDATE",
+        "relation": "th_source_uploads",
+        "calls": 4372,
+        "exec_s": 0.28034482299999997,
+        "plan_s": 0.152259707
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_source_uploads",
+        "calls": 21860,
+        "exec_s": 0.2776564419999992,
+        "plan_s": 0.7503859179999983
+      },
+      {
+        "verb": "INSERT",
+        "relation": "th_object_holds",
+        "calls": 4371,
+        "exec_s": 0.27748643899999953,
+        "plan_s": 0.08772342000000015
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_principals",
+        "calls": 30608,
+        "exec_s": 0.25703462400000193,
+        "plan_s": 0.655610914999997
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_repository_access",
+        "calls": 30608,
+        "exec_s": 0.2470678090000005,
+        "plan_s": 0.6367315109999976
+      },
+      {
+        "verb": "UPDATE",
+        "relation": "th_source_upload_items",
+        "calls": 4682,
+        "exec_s": 0.24486116199999944,
+        "plan_s": 0.1410275719999999
+      },
+      {
+        "verb": "UPDATE",
+        "relation": "th_object_holds",
+        "calls": 3941,
+        "exec_s": 0.20171350799999999,
+        "plan_s": 0.2264583330000003
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_object_holds",
+        "calls": 8314,
+        "exec_s": 0.16709415099999983,
+        "plan_s": 0.28797183500000034
+      },
+      {
+        "verb": "SET",
+        "relation": "other",
+        "calls": 52476,
+        "exec_s": 0.09628523700000013,
+        "plan_s": 0
+      },
+      {
+        "verb": "SELECT",
+        "relation": "other",
+        "calls": 13117,
+        "exec_s": 0.03815608000000007,
+        "plan_s": 0.13317952799999982
+      },
+      {
+        "verb": "COMMIT",
+        "relation": "other",
+        "calls": 17490,
+        "exec_s": 0.009725821999999839,
+        "plan_s": 0
+      },
+      {
+        "verb": "START",
+        "relation": "other",
+        "calls": 17492,
+        "exec_s": 0.009204003999999735,
+        "plan_s": 0
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_schema_version",
+        "calls": 311,
+        "exec_s": 0.002884132999999998,
+        "plan_s": 0.009968771000000005
+      },
+      {
+        "verb": "INSERT",
+        "relation": "th_source_uploads",
+        "calls": 1,
+        "exec_s": 0.000518758,
+        "plan_s": 2.675e-05
+      },
+      {
+        "verb": "SAVEPOINT",
+        "relation": "other",
+        "calls": 430,
+        "exec_s": 0.0003980349999999998,
+        "plan_s": 0
+      },
+      {
+        "verb": "RELEASE",
+        "relation": "other",
+        "calls": 430,
+        "exec_s": 0.0003345399999999996,
+        "plan_s": 0
+      },
+      {
+        "verb": "INSERT",
+        "relation": "th_object_pins",
+        "calls": 1,
+        "exec_s": 0.000316532,
+        "plan_s": 7.4e-06
+      },
+      {
+        "verb": "INSERT",
+        "relation": "th_operations",
+        "calls": 2,
+        "exec_s": 0.000307188,
+        "plan_s": 2.0304e-05
+      },
+      {
+        "verb": "INSERT",
+        "relation": "th_bases",
+        "calls": 1,
+        "exec_s": 0.000201971,
+        "plan_s": 8.679e-06
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_operations",
+        "calls": 3,
+        "exec_s": 1.0671e-05,
+        "plan_s": 0.000108937
+      },
+      {
+        "verb": "WITH",
+        "relation": "th_bases",
+        "calls": 1,
+        "exec_s": 1.0152e-05,
+        "plan_s": 0.000930388
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_object_pins",
+        "calls": 1,
+        "exec_s": 7.159e-06,
+        "plan_s": 3.0822e-05
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_bases",
+        "calls": 1,
+        "exec_s": 7.04e-06,
+        "plan_s": 2.867e-05
+      },
+      {
+        "verb": "ROLLBACK",
+        "relation": "other",
+        "calls": 2,
+        "exec_s": 1.288e-06,
+        "plan_s": 0
+      }
+    ]
+  },
+  "wire": {
+    "native_revision": "native:sha256:ff6e569eef6effca3c8c41292a6a0398f00e6596b851666d70e8425d69fd05db",
+    "bundle_s": 0.03585,
+    "bundle_and_conversion_s": 4.103939,
+    "bundle_bytes": 5964400,
+    "client_wall_s": 67.06391921400001,
+    "http_union_s": 65.02120156300185,
+    "outside_http_s": 2.0427176509981564,
+    "http_sum_s": 65.02120156300185,
+    "http": {
+      "source_finish_404": {
+        "requests": 1,
+        "frames": 0,
+        "seconds": 0.0037222880000058467
+      },
+      "source_begin_200": {
+        "requests": 1,
+        "frames": 0,
+        "seconds": 0.0052941860000146335
+      },
+      "source_reuse_base_404": {
+        "requests": 1,
+        "frames": 0,
+        "seconds": 0.004846230999987711
+      },
+      "blob_batch_200": {
+        "requests": 430,
+        "frames": 4005,
+        "seconds": 8.013167845000453
+      },
+      "change_operations_200": {
+        "requests": 311,
+        "frames": 311,
+        "seconds": 4.643908641999872
+      },
+      "blob_200": {
+        "requests": 98,
+        "frames": 98,
+        "seconds": 1.233550970000124
+      },
+      "directory_200": {
+        "requests": 2910,
+        "frames": 2910,
+        "seconds": 42.65975207700035
+      },
+      "snapshot_200": {
+        "requests": 311,
+        "frames": 311,
+        "seconds": 4.113487203000773
+      },
+      "native_commit_200": {
+        "requests": 311,
+        "frames": 311,
+        "seconds": 4.336872772000277
+      },
+      "source_finish_200": {
+        "requests": 1,
+        "frames": 0,
+        "seconds": 0.006599348999998256
+      }
+    },
+    "postgres": [
+      {
+        "verb": "SELECT",
+        "relation": "th_source_upload_items",
+        "calls": 16429,
+        "exec_s": 1.7133632419999931,
+        "plan_s": 1.0619426180000031
+      },
+      {
+        "verb": "INSERT",
+        "relation": "th_object_edges",
+        "calls": 3843,
+        "exec_s": 1.5798100159999953,
+        "plan_s": 0.06661889199999999
+      },
+      {
+        "verb": "UPDATE",
+        "relation": "th_objects",
+        "calls": 8215,
+        "exec_s": 1.0172518920000029,
+        "plan_s": 0.2709690030000002
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_repositories",
+        "calls": 34978,
+        "exec_s": 0.35726377100000084,
+        "plan_s": 0.8808812179999997
+      },
+      {
+        "verb": "INSERT",
+        "relation": "th_objects",
+        "calls": 4371,
+        "exec_s": 0.3550977139999995,
+        "plan_s": 0.05185210400000003
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_objects",
+        "calls": 8315,
+        "exec_s": 0.337964487000001,
+        "plan_s": 0.30604519300000027
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_access_tokens",
+        "calls": 34983,
+        "exec_s": 0.32403609599999994,
+        "plan_s": 1.1450820309999992
+      },
+      {
+        "verb": "INSERT",
+        "relation": "th_source_upload_items",
+        "calls": 4371,
+        "exec_s": 0.29563993900000035,
+        "plan_s": 0.046959604000000016
+      },
+      {
+        "verb": "INSERT",
+        "relation": "th_object_holds",
+        "calls": 4371,
+        "exec_s": 0.26657207900000024,
+        "plan_s": 0.08622801700000003
+      },
+      {
+        "verb": "UPDATE",
+        "relation": "th_source_uploads",
+        "calls": 4372,
+        "exec_s": 0.2654257,
+        "plan_s": 0.14598479299999986
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_principals",
+        "calls": 30608,
+        "exec_s": 0.2551246230000004,
+        "plan_s": 0.6578382050000016
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_source_uploads",
+        "calls": 21860,
+        "exec_s": 0.2537383249999994,
+        "plan_s": 0.7404564399999993
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_repository_access",
+        "calls": 30608,
+        "exec_s": 0.24249805599999988,
+        "plan_s": 0.6404942929999986
+      },
+      {
+        "verb": "UPDATE",
+        "relation": "th_source_upload_items",
+        "calls": 4682,
+        "exec_s": 0.24137172899999973,
+        "plan_s": 0.14412357199999987
+      },
+      {
+        "verb": "UPDATE",
+        "relation": "th_object_holds",
+        "calls": 3941,
+        "exec_s": 0.20370207800000023,
+        "plan_s": 0.22493418100000015
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_object_holds",
+        "calls": 8314,
+        "exec_s": 0.11933366999999993,
+        "plan_s": 0.2965523290000002
+      },
+      {
+        "verb": "SET",
+        "relation": "other",
+        "calls": 52476,
+        "exec_s": 0.09190963600000009,
+        "plan_s": 0
+      },
+      {
+        "verb": "SELECT",
+        "relation": "other",
+        "calls": 13117,
+        "exec_s": 0.03588197600000003,
+        "plan_s": 0.125713764
+      },
+      {
+        "verb": "COMMIT",
+        "relation": "other",
+        "calls": 17490,
+        "exec_s": 0.009371043999999783,
+        "plan_s": 0
+      },
+      {
+        "verb": "START",
+        "relation": "other",
+        "calls": 17492,
+        "exec_s": 0.009021670999999693,
+        "plan_s": 0
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_schema_version",
+        "calls": 311,
+        "exec_s": 0.0019818679999999995,
+        "plan_s": 0.009426657000000003
+      },
+      {
+        "verb": "INSERT",
+        "relation": "th_source_uploads",
+        "calls": 1,
+        "exec_s": 0.000538525,
+        "plan_s": 2.8182e-05
+      },
+      {
+        "verb": "SAVEPOINT",
+        "relation": "other",
+        "calls": 430,
+        "exec_s": 0.00038507200000000003,
+        "plan_s": 0
+      },
+      {
+        "verb": "INSERT",
+        "relation": "th_object_pins",
+        "calls": 1,
+        "exec_s": 0.000354642,
+        "plan_s": 9.295e-06
+      },
+      {
+        "verb": "INSERT",
+        "relation": "th_operations",
+        "calls": 2,
+        "exec_s": 0.00029949200000000005,
+        "plan_s": 2.0606e-05
+      },
+      {
+        "verb": "RELEASE",
+        "relation": "other",
+        "calls": 430,
+        "exec_s": 0.0002895319999999999,
+        "plan_s": 0
+      },
+      {
+        "verb": "INSERT",
+        "relation": "th_bases",
+        "calls": 1,
+        "exec_s": 0.000196571,
+        "plan_s": 9.214999999999999e-06
+      },
+      {
+        "verb": "WITH",
+        "relation": "th_bases",
+        "calls": 1,
+        "exec_s": 1.0607e-05,
+        "plan_s": 0.0008730560000000001
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_operations",
+        "calls": 3,
+        "exec_s": 1.0352e-05,
+        "plan_s": 9.453e-05
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_object_pins",
+        "calls": 1,
+        "exec_s": 7.44e-06,
+        "plan_s": 3.3397999999999994e-05
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_bases",
+        "calls": 1,
+        "exec_s": 6.231e-06,
+        "plan_s": 2.5582e-05
+      },
+      {
+        "verb": "ROLLBACK",
+        "relation": "other",
+        "calls": 2,
+        "exec_s": 1.0480000000000002e-06,
+        "plan_s": 0
+      }
+    ]
+  },
+  "instrumented": {
+    "native_revision": "native:sha256:ff6e569eef6effca3c8c41292a6a0398f00e6596b851666d70e8425d69fd05db",
+    "bundle_s": 0.035353,
+    "bundle_and_conversion_s": 4.258876,
+    "bundle_bytes": 5964400,
+    "client_wall_s": 118.18699159100004,
+    "http_union_s": 115.79036172500264,
+    "outside_http_s": 2.3966298659973972,
+    "http_sum_s": 115.79036172500264,
+    "http": {
+      "source_finish_404": {
+        "requests": 1,
+        "frames": 0,
+        "seconds": 0.005776832999970338
+      },
+      "source_begin_200": {
+        "requests": 1,
+        "frames": 0,
+        "seconds": 0.008314304000009543
+      },
+      "source_reuse_base_404": {
+        "requests": 1,
+        "frames": 0,
+        "seconds": 0.007553639999969164
+      },
+      "blob_batch_200": {
+        "requests": 430,
+        "frames": 4005,
+        "seconds": 12.583296991000225
+      },
+      "change_operations_200": {
+        "requests": 311,
+        "frames": 311,
+        "seconds": 8.500812983000174
+      },
+      "blob_200": {
+        "requests": 98,
+        "frames": 98,
+        "seconds": 2.018620359999943
+      },
+      "directory_200": {
+        "requests": 2910,
+        "frames": 2910,
+        "seconds": 78.90803972400215
+      },
+      "snapshot_200": {
+        "requests": 311,
+        "frames": 311,
+        "seconds": 6.942383515000188
+      },
+      "native_commit_200": {
+        "requests": 311,
+        "frames": 311,
+        "seconds": 6.805114430000003
+      },
+      "source_finish_200": {
+        "requests": 1,
+        "frames": 0,
+        "seconds": 0.01044894500000737
+      }
+    },
+    "postgres": [
+      {
+        "verb": "INSERT",
+        "relation": "th_object_edges",
+        "calls": 3843,
+        "exec_s": 13.024822224000033,
+        "plan_s": 0.07260258600000008
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_source_upload_items",
+        "calls": 16429,
+        "exec_s": 1.9594587780000026,
+        "plan_s": 1.2105052119999982
+      },
+      {
+        "verb": "INSERT",
+        "relation": "th_object_holds",
+        "calls": 4371,
+        "exec_s": 1.089919527999999,
+        "plan_s": 0.09215710000000016
+      },
+      {
+        "verb": "UPDATE",
+        "relation": "th_objects",
+        "calls": 8215,
+        "exec_s": 1.0816441640000007,
+        "plan_s": 0.30680087699999997
+      },
+      {
+        "verb": "UPDATE",
+        "relation": "th_object_holds",
+        "calls": 3941,
+        "exec_s": 0.6083232069999993,
+        "plan_s": 0.24185216900000014
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_repositories",
+        "calls": 34978,
+        "exec_s": 0.40713966800000195,
+        "plan_s": 0.9576908029999991
+      },
+      {
+        "verb": "INSERT",
+        "relation": "th_objects",
+        "calls": 4371,
+        "exec_s": 0.3927768539999999,
+        "plan_s": 0.055998707999999904
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_access_tokens",
+        "calls": 34983,
+        "exec_s": 0.371642218000001,
+        "plan_s": 1.2221100910000036
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_objects",
+        "calls": 8315,
+        "exec_s": 0.35615742599999956,
+        "plan_s": 0.32752885000000026
+      },
+      {
+        "verb": "INSERT",
+        "relation": "th_source_upload_items",
+        "calls": 4371,
+        "exec_s": 0.32640890299999936,
+        "plan_s": 0.05104499999999999
+      },
+      {
+        "verb": "UPDATE",
+        "relation": "th_source_uploads",
+        "calls": 4372,
+        "exec_s": 0.2934614379999999,
+        "plan_s": 0.15320094600000056
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_source_uploads",
+        "calls": 21860,
+        "exec_s": 0.2893026309999987,
+        "plan_s": 0.7888278039999971
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_principals",
+        "calls": 30608,
+        "exec_s": 0.283539435000001,
+        "plan_s": 0.6954687539999975
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_repository_access",
+        "calls": 30608,
+        "exec_s": 0.2786570439999997,
+        "plan_s": 0.6764722060000046
+      },
+      {
+        "verb": "UPDATE",
+        "relation": "th_source_upload_items",
+        "calls": 4682,
+        "exec_s": 0.2591743249999998,
+        "plan_s": 0.1543375909999998
+      },
+      {
+        "verb": "SET",
+        "relation": "other",
+        "calls": 52476,
+        "exec_s": 0.11100010200000009,
+        "plan_s": 0
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_object_holds",
+        "calls": 8314,
+        "exec_s": 0.0958986629999999,
+        "plan_s": 0.322971954
+      },
+      {
+        "verb": "SELECT",
+        "relation": "other",
+        "calls": 13117,
+        "exec_s": 0.04321738700000033,
+        "plan_s": 0.1460693800000004
+      },
+      {
+        "verb": "COMMIT",
+        "relation": "other",
+        "calls": 17490,
+        "exec_s": 0.011633779999999712,
+        "plan_s": 0
+      },
+      {
+        "verb": "START",
+        "relation": "other",
+        "calls": 17492,
+        "exec_s": 0.010241264999999798,
+        "plan_s": 0
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_schema_version",
+        "calls": 311,
+        "exec_s": 0.002050454000000001,
+        "plan_s": 0.009513883999999992
+      },
+      {
+        "verb": "INSERT",
+        "relation": "th_source_uploads",
+        "calls": 1,
+        "exec_s": 0.000518647,
+        "plan_s": 2.735e-05
+      },
+      {
+        "verb": "SAVEPOINT",
+        "relation": "other",
+        "calls": 430,
+        "exec_s": 0.0003951849999999998,
+        "plan_s": 0
+      },
+      {
+        "verb": "RELEASE",
+        "relation": "other",
+        "calls": 430,
+        "exec_s": 0.00036350499999999997,
+        "plan_s": 0
+      },
+      {
+        "verb": "INSERT",
+        "relation": "th_object_pins",
+        "calls": 1,
+        "exec_s": 0.000336482,
+        "plan_s": 7.864e-06
+      },
+      {
+        "verb": "INSERT",
+        "relation": "th_operations",
+        "calls": 2,
+        "exec_s": 0.000290726,
+        "plan_s": 2.0742999999999998e-05
+      },
+      {
+        "verb": "INSERT",
+        "relation": "th_bases",
+        "calls": 1,
+        "exec_s": 0.000215418,
+        "plan_s": 7.816e-06
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_operations",
+        "calls": 3,
+        "exec_s": 1.1128e-05,
+        "plan_s": 0.000100209
+      },
+      {
+        "verb": "WITH",
+        "relation": "th_bases",
+        "calls": 1,
+        "exec_s": 1.0791e-05,
+        "plan_s": 0.000861233
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_object_pins",
+        "calls": 1,
+        "exec_s": 8.087e-06,
+        "plan_s": 3.3517e-05
+      },
+      {
+        "verb": "SELECT",
+        "relation": "th_bases",
+        "calls": 1,
+        "exec_s": 6.503e-06,
+        "plan_s": 2.8478e-05
+      },
+      {
+        "verb": "ROLLBACK",
+        "relation": "other",
+        "calls": 2,
+        "exec_s": 1.128e-06,
+        "plan_s": 0
+      }
+    ],
+    "service_sync_calls": {
+      "fsync": {
+        "calls": 24364,
+        "thread_wall_s": 17.003924
+      }
+    }
+  }
+}

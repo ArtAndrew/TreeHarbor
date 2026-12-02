@@ -148,6 +148,10 @@ PostgreSQL, Docker/gVisor, bounded volumes and host access are separate prerequi
 Removing the CLI symlink and that version directory uninstalls the package; retain
 repository state and backups separately.
 
+### Upgrade from 0.1.41-alpha.1
+
+Install the signed 0.1.42 package in a fresh prefix alongside 0.1.41. Keep a tested backup. Stop the service and importer before switching them to the new binaries. Resume any interrupted import with its original pack and state file. Both versions use the same PostgreSQL schema, object format and upload journals. The faster path requires a 0.1.42 client and service for a local full-pack import. Older peers continue with the existing blob and individual-object requests. [Source upload protocol](source-blob-batches.md#upload-a-group-of-related-frames).
+
 ### Upgrade from 0.1.40-alpha.1
 
 Install the verified 0.1.41 archive into a fresh prefix. Keep your 0.1.40 prefix and a tested backup for rollback. The optional [full-tree early workspace](../examples/early-tree/README.md) adds a local controller journal and two Linux OverlayFS views. Deploy the new controller before using that path. Finish any captured full-tree pair with the same version. Existing early-checkout pairs keep their original journal format. The service uses the existing source import, run and ChangeSet APIs.

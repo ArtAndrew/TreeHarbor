@@ -19,7 +19,8 @@ set -eu
 umask 077
 mkdir -m 700 -- "$PRIVATE"
 export PATH="$PREFIX/bin:$PATH"
-cd "$PREFIX/lib/treeharbor/0.1.41-alpha.1"
+version=$(treeharbor --version)
+cd "$PREFIX/lib/treeharbor/${version#treeharbor }"
 tree=examples/early-tree/workspace.py
 handoff=examples/early-checkout/controller.py
 pair="$PRIVATE/pair"
