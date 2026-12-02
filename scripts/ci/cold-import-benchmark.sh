@@ -103,7 +103,7 @@ for label in baseline-1 candidate-1 candidate-2 baseline-2; do
     for name in slot0 slot1 slot2 slot3 source; do
         path="$run/$name"
         mkdir -m 0700 "$path"
-        truncate -s 128M "$path.ext4"
+        truncate -s 256M "$path.ext4"
         mkfs.ext4 -q -F -m 0 "$path.ext4"
         volumes+=("$path")
         sudo -n mount -o loop,nodev,nosuid "$path.ext4" "$path"
@@ -114,10 +114,12 @@ for label in baseline-1 candidate-1 candidate-2 baseline-2; do
     done
     mkdir -m 0700 "$run/source/source"
     echo "Measuring $label"
-    TMPDIR="$run/tmp" python3 "$candidate/scripts/benchmark-workspace-preparation.py" --packed-git-import \
+    seed=0
+    if [[ $label == candidate-* && ${TEST_REVISION_SEED:-false} == true ]]; then seed=1; fi
+    TREEHARBOR_EXPERIMENTAL_COW_REVISION_SEED="$seed" TMPDIR="$run/tmp" python3 "$candidate/scripts/benchmark-workspace-preparation.py" --packed-git-import \
         --binary "$tree/$build/treeharbor" --psql "$root/psql" --database-url-file "$root/database.url" \
         --repository "$root/fixture" --revision "$first" --next-revision "$child" --output "$output/$label.json" \
-        --concurrency 4 --iterations 6 --seed 721 --git-checkout-workers 2 --volume-limit-bytes 134217728 \
+        --concurrency 4 --iterations 6 --seed 721 --git-checkout-workers 2 --volume-limit-bytes 268435456 \
         "${slots[@]}" --cow-shared-node --cow-driver "$helper" --cow-max-images 2 --cow-source-volume "$run/source"
     expected=$(jq -er --arg variant "${label%-*}" '.[$variant].binary_sha256' "$output/host.json")
     jq -e --arg expected "$expected" '.binary_sha256 == $expected' "$output/$label.json" >/dev/null

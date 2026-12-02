@@ -211,6 +211,36 @@ fn batch_receipt(
     Ok(BatchReceipt::Stored { next_limit })
 }
 
+struct SourceFrame {
+    id: ObjectId,
+    is_blob: bool,
+    frame: Vec<u8>,
+}
+
+// Decode a short run on one blocking worker. One large object is always allowed
+// to make progress, but never read the next frame after crossing the byte bound.
+fn read_frames(
+    store: &impl ObjectStore,
+    ids: &[ObjectId],
+) -> treeharbor_core::Result<Vec<SourceFrame>> {
+    let mut frames = Vec::with_capacity(ids.len());
+    let mut bytes = 0;
+    for &id in ids {
+        let object = store.get(id)?;
+        let frame = object.encode()?;
+        bytes += frame.len();
+        frames.push(SourceFrame {
+            id,
+            is_blob: matches!(object, Object::Blob(_)),
+            frame,
+        });
+        if bytes >= source_batch::MAX_BYTES {
+            break;
+        }
+    }
+    Ok(frames)
+}
+
 impl UploadFrames<'_> {
     async fn send_one(&self, id: ObjectId, frame: Vec<u8>) -> Result<Option<Reply>> {
         let reply = match self.purpose {
@@ -293,45 +323,44 @@ impl UploadFrames<'_> {
         let mut blobs = Vec::with_capacity(source_batch::LEGACY_MAX_OBJECTS);
         let mut bytes = source_batch::HEADER_BYTES;
         let mut batch_limit = source_batch::LEGACY_MAX_OBJECTS;
-        for id in ids {
-            if retained.contains(&id) {
-                continue;
-            }
+        let mut pending = ids;
+        pending.retain(|id| !retained.contains(id));
+        let mut remaining = pending.as_slice();
+        while !remaining.is_empty() {
+            let count = remaining.len().min(source_batch::LEGACY_MAX_OBJECTS);
+            let window = remaining[..count].to_vec();
             let reader = Arc::clone(&store);
-            let (is_blob, frame) = tokio::task::spawn_blocking(move || {
-                let object = reader.get(id)?;
-                Ok::<_, treeharbor_core::Error>((
-                    matches!(object, Object::Blob(_)),
-                    object.encode()?,
-                ))
-            })
-            .await
-            .map_err(|_| Error::ImportWorker)?
-            .map_err(crate::pack::Error::Object)?;
-            let size = source_batch::LENGTH_BYTES + frame.len();
-            if batch_limit > 1
-                && is_blob
-                && source_batch::HEADER_BYTES + size <= source_batch::MAX_BYTES
-            {
-                if blobs.len() >= batch_limit || bytes + size > source_batch::MAX_BYTES {
+            let frames = tokio::task::spawn_blocking(move || read_frames(reader.as_ref(), &window))
+                .await
+                .map_err(|_| Error::ImportWorker)?
+                .map_err(crate::pack::Error::Object)?;
+            remaining = &remaining[frames.len()..];
+            for SourceFrame { id, is_blob, frame } in frames {
+                let size = source_batch::LENGTH_BYTES + frame.len();
+                if batch_limit > 1
+                    && is_blob
+                    && source_batch::HEADER_BYTES + size <= source_batch::MAX_BYTES
+                {
+                    if blobs.len() >= batch_limit || bytes + size > source_batch::MAX_BYTES {
+                        if let Some(rejection) = self.flush(&mut blobs, &mut batch_limit).await? {
+                            return Ok(Some(rejection));
+                        }
+                        bytes = source_batch::HEADER_BYTES;
+                    }
+                    if batch_limit > 1 {
+                        blobs.push((id, frame));
+                        bytes += size;
+                        continue;
+                    }
+                } else if !blobs.is_empty() {
                     if let Some(rejection) = self.flush(&mut blobs, &mut batch_limit).await? {
                         return Ok(Some(rejection));
                     }
                     bytes = source_batch::HEADER_BYTES;
                 }
-                if batch_limit > 1 {
-                    blobs.push((id, frame));
-                    bytes += size;
-                    continue;
-                }
-            } else if !blobs.is_empty() {
-                if let Some(rejection) = self.flush(&mut blobs, &mut batch_limit).await? {
+                if let Some(rejection) = self.send_one(id, frame).await? {
                     return Ok(Some(rejection));
                 }
-                bytes = source_batch::HEADER_BYTES;
-            }
-            if let Some(rejection) = self.send_one(id, frame).await? {
-                return Ok(Some(rejection));
             }
         }
         self.flush(&mut blobs, &mut batch_limit).await

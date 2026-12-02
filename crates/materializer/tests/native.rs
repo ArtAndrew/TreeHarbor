@@ -694,3 +694,126 @@ async fn symlink_checks_use_actual_case_aliases_before_parent_traversal() {
     } // This spelling is dangling on a case-sensitive filesystem.
     cleanup(&schema).await;
 }
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL; runs in database CI"]
+async fn reusable_blobs_follow_the_new_snapshot_after_a_rename_edit_and_deletion() {
+    use std::sync::{Arc, RwLock};
+    use treeharbor_materializer::{Publication, SourceSeed};
+    let (schema, scope, mut db) = setup().await;
+    let objects = private_temp();
+    let store = store(&objects, &scope);
+    let output = private_temp();
+    let scratch = private_temp();
+    let builder = Materializer::open(scratch.path(), 1).unwrap();
+    let seed = SourceSeed::new(
+        output.path().join("cache"),
+        [42; 32],
+        SourceProfile::full(),
+        Arc::new(RwLock::new(())),
+    )
+    .across_revisions();
+    let publication = |name: &str, key: u8| {
+        Publication::new(output.path().join(name), [key; 32], Arc::new(()))
+            .with_source_seed(seed.clone())
+    };
+    let (first, _) = fixture(
+        &mut db,
+        &scope,
+        &store,
+        &[
+            (b"original", EntryMode::File, b"same bytes"),
+            (b"edited", EntryMode::File, b"old"),
+            (b"deleted", EntryMode::File, b"removed"),
+        ],
+    )
+    .await;
+    let old = builder
+        .prepare_published(
+            &mut db,
+            &store,
+            req(&scope, first, Selection::full()),
+            publication("first", 1),
+        )
+        .await
+        .unwrap();
+    assert_eq!(old.statistics().unwrap().local_bytes_copied, 0);
+    fs::write(old.path().join("original"), b"private edit").unwrap();
+
+    let Begin::Fresh(tx) = db
+        .begin(
+            Request::new(
+                scope.clone(),
+                "test-unpin",
+                "fixture",
+                "unpin",
+                Authority::Standalone,
+                1,
+                b"replace",
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    tx.unpin_object("source").await.unwrap();
+    tx.complete(serde_json::json!({}), vec![]).await.unwrap();
+    let (next, _) = fixture(
+        &mut db,
+        &scope,
+        &store,
+        &[
+            (b"renamed", EntryMode::Executable, b"same bytes"),
+            (b"edited", EntryMode::File, b"new"),
+            (b"added", EntryMode::Symlink, b"edited"),
+        ],
+    )
+    .await;
+    let tree = builder
+        .prepare_published(
+            &mut db,
+            &store,
+            req(&scope, next, Selection::full()),
+            publication("next", 2),
+        )
+        .await
+        .unwrap();
+    tree.verify_pristine(Limits::default()).unwrap();
+    let stats = tree.statistics().unwrap();
+    assert_eq!(stats.source_objects, 4); // snapshot, root directory, edit, symlink
+    assert_eq!(stats.local_bytes_copied, 10);
+    assert_eq!(stats.source_bytes_written, 9);
+    assert_eq!(
+        fs::read(tree.path().join("renamed")).unwrap(),
+        b"same bytes"
+    );
+    assert_eq!(
+        fs::metadata(tree.path().join("renamed"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert!(!tree.path().join("deleted").exists());
+    assert!(!tree.path().join("original").exists());
+    assert_eq!(fs::read(tree.path().join("added")).unwrap(), b"new");
+
+    // A damaged seed never becomes the source of a successful preparation.
+    fs::write(output.path().join("cache/ready/contents-v1"), b"invalid").unwrap();
+    let rebuilt = builder
+        .prepare_published(
+            &mut db,
+            &store,
+            req(&scope, next, Selection::full()),
+            publication("rebuilt", 3),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rebuilt.statistics().unwrap().source_objects, 5);
+    assert_eq!(rebuilt.statistics().unwrap().local_bytes_copied, 0);
+    rebuilt.verify_pristine(Limits::default()).unwrap();
+    cleanup(&schema).await;
+}

@@ -262,6 +262,35 @@ pub(crate) async fn prepare(
             clear_unpublished(&operation, &staging, tenant)?;
             let materializer = Materializer::open(&staging, 1)?;
             let mut publication = Publication::new(image.clone(), key, guard);
+            if max_images.is_some()
+                && git.is_none()
+                && std::env::var_os("TREEHARBOR_EXPERIMENTAL_COW_REVISION_SEED").as_deref()
+                    == Some(std::ffi::OsStr::new("1"))
+            {
+                let scope = plan.scope();
+                let binding = Sha256::digest(serde_json::to_vec(&(
+                    "treeharbor-cow-revision-seed-v1",
+                    operation.storage.identity.storage(),
+                    scope.tenant(),
+                    scope.repository(),
+                    plan.authority().as_str(),
+                    plan.epoch(),
+                    plan.profile().id().to_string(),
+                    request.limits.max_entries,
+                    request.limits.max_path_bytes,
+                    request.limits.max_file_bytes,
+                    request.limits.max_workspace_bytes,
+                    request.limits.max_source_bytes,
+                ))?);
+                let seed = treeharbor_materializer::SourceSeed::new(
+                    source_dir.join("revision-seed-v1"),
+                    binding.into(),
+                    plan.profile().clone(),
+                    operation.storage.source_seed.clone(),
+                )
+                .across_revisions();
+                publication = publication.with_source_seed(seed);
+            }
             if let Some(source) = &source_volume
                 && let Some(fd) = source.volume.preparation_sync_fd()?
             {
