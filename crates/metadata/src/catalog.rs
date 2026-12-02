@@ -173,12 +173,12 @@ pub(crate) async fn reserve_in(
     })
 }
 
-/// Blob receipts have no child edges. Lock the bounded set in the same digest
-/// order as individual publication, then validate every lease before any update.
-pub(crate) async fn publish_blobs_in(
+/// One lock order for all parents and children, as in single-object publication.
+/// The caller checks typed source membership and child-before-parent order.
+pub(crate) async fn publish_batch_in(
     tx: &Transaction<'_>,
     leases: &[&ObjectLease],
-    receipts: &[DurableObject],
+    receipts: &[&DurableObject],
 ) -> Result<()> {
     let first = leases.first().ok_or(Error::ReceiptMismatch)?;
     if leases.len() != receipts.len()
@@ -196,31 +196,58 @@ pub(crate) async fn publish_blobs_in(
             || key.backend != receipt.backend()
             || key.generation != receipt.generation()
             || key.id != receipt.id()
-            || receipt.kind() != 1
-            || !receipt.references().is_empty()
         {
             return Err(Error::ReceiptMismatch);
         }
     }
     let digests: Vec<_> = leases.iter().map(|lease| bytes(lease.key.id)).collect();
+    let parents: BTreeSet<_> = leases.iter().map(|lease| lease.key.id).collect();
+    let mut ids = parents.clone();
+    for receipt in receipts {
+        ids.extend(receipt.references().iter().map(|(child, _)| *child));
+    }
+    let lock_order: Vec<_> = ids.iter().copied().map(bytes).collect();
     let rows = tx.query(
         "SELECT digest,generation,backend,kind,length,state FROM th_objects WHERE tenant=$1 AND digest=ANY($2::bytea[]) ORDER BY digest FOR UPDATE",
-        &[tenant, &digests],
+        &[tenant, &lock_order],
     ).await?;
-    if rows.len() != leases.len() {
+    if rows.len() != ids.len() {
         return Err(Error::ObjectNotLive);
     }
-    for ((lease, receipt), row) in leases.iter().zip(receipts).zip(rows) {
-        if row.get::<_, Vec<u8>>(0) != bytes(lease.key.id)
-            || row.get::<_, i64>(1) != lease.key.generation
-            || row.get::<_, String>(2) != lease.key.backend
-            || row.get::<_, i16>(3) != 1
+    let mut locked = BTreeMap::new();
+    for row in rows {
+        locked.insert(id(row.get(0))?, row);
+    }
+    let mut edge_parents = Vec::new();
+    let mut parent_generations = Vec::new();
+    let mut edge_children = Vec::new();
+    let mut child_generations = Vec::new();
+    for (lease, receipt) in leases.iter().zip(receipts) {
+        let row = locked.get(&lease.key.id).ok_or(Error::ObjectNotLive)?;
+        if row.get::<_, i64>(1) != lease.key.generation
+            || row.get::<_, &str>(2) != lease.key.backend
+            || row.get::<_, i16>(3) != i16::from(receipt.kind())
             || row.get::<_, i64>(4) != receipt.length()
         {
             return Err(Error::ReceiptMismatch);
         }
         if !matches!(row.get::<_, &str>(5), "uploading" | "live") {
             return Err(Error::ObjectNotLive);
+        }
+        let mut unique = BTreeSet::new();
+        for &(child, kind) in receipt.references() {
+            let item = locked.get(&child).ok_or(Error::ObjectNotLive)?;
+            if item.get::<_, i16>(3) != i16::from(kind)
+                || (!parents.contains(&child) && item.get::<_, &str>(5) != "live")
+            {
+                return Err(Error::ObjectNotLive);
+            }
+            if unique.insert(child) {
+                edge_parents.push(bytes(lease.key.id));
+                parent_generations.push(lease.key.generation);
+                edge_children.push(bytes(child));
+                child_generations.push(item.get::<_, i64>(1));
+            }
         }
     }
     let tokens: Vec<_> = leases.iter().map(|lease| lease.token).collect();
@@ -236,6 +263,19 @@ pub(crate) async fn publish_blobs_in(
         if holds.get(&lease.token) != Some(&(bytes(lease.key.id), lease.key.generation)) {
             return Err(Error::StaleLease);
         }
+    }
+    if !edge_children.is_empty() {
+        tx.execute(
+            "INSERT INTO th_object_edges (tenant,parent,parent_generation,child,child_generation)
+             SELECT $1,parent,pg,child,cg FROM unnest($2::bytea[],$3::bigint[],$4::bytea[],$5::bigint[]) AS e(parent,pg,child,cg)
+             ON CONFLICT DO NOTHING",
+            &[tenant, &edge_parents, &parent_generations, &edge_children, &child_generations],
+        ).await?;
+        tx.execute(
+            "UPDATE th_objects SET orphaned_at=NULL WHERE tenant=$1 AND digest=ANY($2::bytea[])",
+            &[tenant, &edge_children],
+        )
+        .await?;
     }
     tx.execute(
         "UPDATE th_objects SET state='live',orphaned_at=NULL WHERE tenant=$1 AND digest=ANY($2::bytea[])",

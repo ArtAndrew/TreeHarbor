@@ -59,3 +59,21 @@ after a storage write may leave reserved, incomplete objects until retry or
 cleanup. They confer no membership on their own. The new CLI falls back to
 single-frame requests on `404 not_found` from an older server. Other failures
 follow the ordinary retry and error rules of the same import session.
+
+## Upload a group of related frames
+
+Since 0.1.42 the local full-pack importer can upload blobs, directories, snapshots, change operations and native commits in one request. It sends full frames to `PUT /v1/source/{tenant}/{repository}/uploads/{upload}/frames`. The caller must own the upload and hold `repository.write`. GitHub bridge uploads and remote agent endpoints keep their existing routes.
+
+The THSF v1 envelope starts with `54 48 53 46 01`, then a big-endian unsigned 16-bit count. Each of the 1–128 entries begins with its big-endian unsigned 32-bit length followed by one complete canonical frame. The entire envelope fits in 2 MiB. A single larger object goes through the individual-object endpoint. This is the complete body for one empty blob:
+
+```text
+54 48 53 46 01 00 01 00 00 00 16
+74 72 65 65 68 61 72 62 6f 72 00 00 01 01
+00 00 00 00 00 00 00 00
+```
+
+Frames follow dependency order, children first. Each digest occurs once in a batch. A reference must resolve to the right kind of object either earlier in the request or already stored and enrolled in this upload. The service rejects forward references, missing membership, and more than 65,536 references in one batch. Merely knowing a digest cannot grant access to data.
+
+The service reserves the whole batch against the fixed upload budget. It syncs the canonical frames and placements, rechecks the credential, authority, epoch, session and holds, locks the referenced object generations in digest order, then commits the graph edges and all completed members together. An interruption during storage can leave incomplete reservations. Replaying the same journal verifies any existing bytes and uses the original reservations. The separate finish operation registers the native base after all submissions complete.
+
+The success body has `version: 1` and a `result` containing `state: "stored"` and the exact list of object IDs in request order. The client checks every ID before advancing. Capability discovery is the first actual batch PUT. On a `404 not_found` it sends the unacknowledged suffix with the blob and single-object transport. An ambiguous response or any other failure uses the existing import recovery rules.

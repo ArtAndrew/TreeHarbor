@@ -207,12 +207,14 @@ def remove_layers(state, tool):
     assert all(not path.exists() for path in layers)
 
 
-def trial(args, mirror, base, other, *, fault):
-    database = 'treeharbor_test' if fault else 'uninterrupted'
-    s, owner, bridge, agent, tokens, setup = service_for(args.binary, args.root / database, database)
+def trial(args, mirror, base, other, *, fault, database, previous=False):
+    binary = args.previous_binary if previous else args.binary
+    examples = args.previous_examples if previous else args.examples
+    s, owner, bridge, agent, tokens, setup = service_for(binary, args.root / database, database)
     state, binding = s.root / 'pair', uid()
+
     def tool(example, action, *argv):
-        command = args.examples / example / ('workspace.py' if example == 'early-tree' else 'controller.py')
+        command = examples / example / ('workspace.py' if example == 'early-tree' else 'controller.py')
         return json.loads(run(sys.executable, '-IB', command, action, '--state', state, *argv,
                               env=ENV, timeout=240).stdout)
 
@@ -296,6 +298,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('root', 'examples', 'binary', 'previous-binary', 'source', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--previous-examples', type=Path,
+                        help='Compare two complete packaged early-tree paths in A–B–B–A order.')
     parser.add_argument('--pg-container', required=True)
     args = parser.parse_args()
     os.umask(0o077)
@@ -314,19 +318,43 @@ def main():
               'candidate_core': run(args.binary, '--version').stdout.decode().strip()}
     report['git_before'] = git_control(mirror, args.root / 'before', base, other)
     print('Two Git worktrees retained and verified before trial', flush=True)
-    report['previous_full_native_earliest_possible_edit'] = old_receipt(args.previous_binary, mirror, args.root / 'old')
-    print('Previous full native import measured', flush=True)
-    report['early_clean'] = trial(args, mirror, base, other, fault=False)
-    print('Both changes saved from fresh clean import', flush=True)
-    report['early_full_tree'] = trial(args, mirror, base, other, fault=True)
-    for field in ('native_base', 'result_snapshots'):
-        assert report['early_clean'][field] == report['early_full_tree'][field]
+    if args.previous_examples:
+        clean = []
+        order = ('baseline', 'candidate', 'candidate', 'baseline')
+        for index, variant in enumerate(order, 1):
+            values = trial(args, mirror, base, other, fault=False, database=f'clean_{index}',
+                           previous=variant == 'baseline')
+            clean.append({'variant': variant, **values})
+            print(f'Clean {index}/4: {variant}, both ChangeSets at {values["both_changesets_saved_s"]} s', flush=True)
+        report['clean_samples'] = clean
+        report['candidate_sha256'] = hashlib.sha256(args.binary.read_bytes()).hexdigest()
+        report['baseline_sha256'] = hashlib.sha256(args.previous_binary.read_bytes()).hexdigest()
+    else:
+        report['previous_full_native_earliest_possible_edit'] = old_receipt(
+            args.previous_binary, mirror, args.root / 'old')
+        report['early_clean'] = trial(args, mirror, base, other, fault=False, database='uninterrupted')
+        print('Both changes saved from fresh clean import', flush=True)
+        clean = [report['early_clean']]
+
+    recovered = trial(args, mirror, base, other, fault=True, database='treeharbor_test')
+    report['early_full_tree'] = recovered
+    for sample in clean:
+        assert sample['native_base'] == recovered['native_base']
+        assert sample['result_snapshots'] == recovered['result_snapshots']
     report['git_after'] = git_control(mirror, args.root / 'after', base, other)
-    report['conditions'] = ('Single runner, local Git source, warm OS page cache, empty private database and '
-                            'object store per TreeHarbor trial. Mirror preparation is reported separately. Git controls use '
-                            'two full linked worktrees with durable branch commits. The old native number ends at its '
-                            'clean import receipt; the clean candidate saves both changes before cleanup. Its separate fault run includes restart and layer deletion before native acceptance. '
-                            'Network fetch, initial deployment/service bootstrap and builds are outside the timed intervals.')
+    report['conditions'] = ('One Linux ARM64 runner, local Git mirror and warm OS page cache. Each TreeHarbor trial '
+                            'starts with a provisioned service, empty repository database and fresh object store. '
+                            'Full-file Git worktrees with durable branch commits bracket the trials. The cold native '
+                            'timer includes bundling, conversion, upload, capture and acceptance of both edits. '
+                            'The crash trial also deletes both views and restarts the service before native acceptance. '
+                            'Network fetch, provisioning and builds are outside these times.')
+    if args.previous_examples:
+        a1, b1, b2, a2 = (sample['both_changesets_saved_s'] for sample in clean)
+        report['changeset_seconds_saved_per_pair'] = [round(a1 - b1, 6), round(a2 - b2, 6)]
+        report['checkout_sha'] = os.environ.get('GITHUB_SHA')
+        print('Verified matching native base and both snapshots in all clean and recovered trials.')
+    else:
+        report['conditions'] += ' The previous full native measurement ends at its clean import receipt.'
     args.output.write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report, indent=2))
 
