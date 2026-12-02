@@ -148,6 +148,10 @@ PostgreSQL, Docker/gVisor, bounded volumes and host access are separate prerequi
 Removing the CLI symlink and that version directory uninstalls the package; retain
 repository state and backups separately.
 
+### Upgrade from 0.1.40-alpha.1
+
+Install the verified 0.1.41 archive into a fresh prefix. Keep your 0.1.40 prefix and a tested backup for rollback. The optional [full-tree early workspace](../examples/early-tree/README.md) adds a local controller journal and two Linux OverlayFS views. Deploy the new controller before using that path. Finish any captured full-tree pair with the same version. Existing early-checkout pairs keep their original journal format. The service uses the existing source import, run and ChangeSet APIs.
+
 ### Upgrade from 0.1.39-alpha.1
 
 Install 0.1.40 beside the earlier package. Stop the service and its bridges before

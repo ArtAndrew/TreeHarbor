@@ -1,0 +1,157 @@
+{
+  "pinned_git": "d170e13a3236e025dbddb0c6deed8d708a02e0e1",
+  "path": "crates/service/src/main.rs",
+  "simultaneous_workspaces": 2,
+  "fixture_commits": 311,
+  "fixture_files": 1414,
+  "common_local_mirror_s": 0.279696,
+  "git": "git version 2.56.1",
+  "previous_core": "treeharbor 0.1.40-alpha.1",
+  "candidate_core": "treeharbor 0.1.40-alpha.1",
+  "git_before": {
+    "workspaces_ready_s": 0.082085,
+    "write_s": {
+      "a": 0.083136,
+      "b": 0.083099
+    },
+    "both_commits_saved_s": 0.249574,
+    "cleanup_s": 0.165728,
+    "total_through_cleanup_s": 0.415302,
+    "verified_retained_commits": {
+      "a": "3b6c68dd9f18182e040e932883f66c3e8597043d",
+      "b": "38b03e09d1e153130a5bcfdd6232b4826c023f5f"
+    }
+  },
+  "previous_full_native_earliest_possible_edit": {
+    "bundle_s": 0.036482,
+    "bundle_and_conversion_s": 4.35903,
+    "bundle_bytes": 5964502,
+    "receipt_s": 76.225635,
+    "registered_revision": "native:sha256:ff6e569eef6effca3c8c41292a6a0398f00e6596b851666d70e8425d69fd05db"
+  },
+  "early_clean": {
+    "workspaces_ready_s": 0.236688,
+    "write_s": {
+      "a": 0.237889,
+      "b": 0.23796
+    },
+    "capture_s": 0.589593,
+    "workspace_cleanup_s": 0.124938,
+    "layers_deleted_at_s": 76.726783,
+    "native_counts_after_capture": {
+      "complete_items": 0,
+      "bases": 0,
+      "runs": 0,
+      "changes": 0,
+      "versions": 0
+    },
+    "import_stages": {
+      "bundle_s": 0.03705,
+      "bundle_and_conversion_s": 4.53464,
+      "bundle_bytes": 5964502,
+      "receipt_s": 76.110125
+    },
+    "source_receipt_s": 76.110125,
+    "both_changesets_saved_s": 76.601824,
+    "replay_and_remove_capture_completed_s": 76.925112,
+    "native_base": "native:sha256:ff6e569eef6effca3c8c41292a6a0398f00e6596b851666d70e8425d69fd05db",
+    "result_snapshots": [
+      "sha256:cddd61b8bb2e6e4f47e0b4bbdbb8e1fe9dea98ddacd856e801514a9e31beb6ee",
+      "sha256:a110f6486531fd3f2b2d6bff090fbfa2b06bc9e349ed97c534590119ad8245be"
+    ],
+    "after_replay": {
+      "complete_items": 7946,
+      "bases": 1,
+      "runs": 2,
+      "changes": 2,
+      "versions": 2
+    }
+  },
+  "early_full_tree": {
+    "workspaces_ready_s": 0.234282,
+    "write_s": {
+      "a": 0.235391,
+      "b": 0.23544
+    },
+    "capture_s": 0.567702,
+    "workspace_cleanup_s": 0.265106,
+    "layers_deleted_at_s": 0.897354,
+    "native_counts_after_capture": {
+      "complete_items": 0,
+      "bases": 0,
+      "runs": 0,
+      "changes": 0,
+      "versions": 0
+    },
+    "import_stages": {
+      "bundle_s": 0.03714,
+      "bundle_and_conversion_s": 4.295505,
+      "bundle_bytes": 5964502,
+      "sigkill_s": 4.851745,
+      "exit_signal": "SIGKILL",
+      "after_kill": {
+        "complete_items": 26,
+        "bases": 0,
+        "runs": 0,
+        "changes": 0,
+        "versions": 0
+      },
+      "upload": "fa90f9a3-daaa-4eda-9742-532c6cc429e7"
+    },
+    "source_receipt_s": 73.994947,
+    "both_changesets_saved_s": 74.507838,
+    "replay_and_remove_capture_completed_s": 74.695601,
+    "native_base": "native:sha256:ff6e569eef6effca3c8c41292a6a0398f00e6596b851666d70e8425d69fd05db",
+    "result_snapshots": [
+      "sha256:cddd61b8bb2e6e4f47e0b4bbdbb8e1fe9dea98ddacd856e801514a9e31beb6ee",
+      "sha256:a110f6486531fd3f2b2d6bff090fbfa2b06bc9e349ed97c534590119ad8245be"
+    ],
+    "after_replay": {
+      "complete_items": 7946,
+      "bases": 1,
+      "runs": 2,
+      "changes": 2,
+      "versions": 2
+    },
+    "exports": [
+      {
+        "lane": "a",
+        "git_head": "d49228da9b5c9d4ac94c1bc0bc4dd7a13683c91d",
+        "git_parent": "d170e13a3236e025dbddb0c6deed8d708a02e0e1",
+        "change": "cd13f93f-48fe-4ae2-90a2-c0cdf9766c95",
+        "run": "c39f3a40-de4a-4d42-a86a-a337096457b5",
+        "workspace": "d0b25a23-af19-45d4-bdc9-ee61dd6dea1c",
+        "version": 1,
+        "snapshot": "sha256:cddd61b8bb2e6e4f47e0b4bbdbb8e1fe9dea98ddacd856e801514a9e31beb6ee",
+        "sha256": "9e080073e96c59bc554335b6b669bcdc90ab0bf448c980e5d2862588ac371b1b"
+      },
+      {
+        "lane": "b",
+        "git_head": "1bb7a1da68178720dc390e718a390fca2a753aa3",
+        "git_parent": "d170e13a3236e025dbddb0c6deed8d708a02e0e1",
+        "change": "15d1c88c-9baf-48d4-ada1-e1110ddf2b01",
+        "run": "0a1fa20a-5368-46ed-bbb2-3835a2889706",
+        "workspace": "17ca88a4-db91-407d-8754-0207a4a0b224",
+        "version": 1,
+        "snapshot": "sha256:a110f6486531fd3f2b2d6bff090fbfa2b06bc9e349ed97c534590119ad8245be",
+        "sha256": "eb15defb5cf12959466b986bc93ddaee3f25b8c00b8593829edfe0279b52a8b8"
+      }
+    ],
+    "both_exports_verified_s": 125.349039
+  },
+  "git_after": {
+    "workspaces_ready_s": 0.079028,
+    "write_s": {
+      "a": 0.079921,
+      "b": 0.079887
+    },
+    "both_commits_saved_s": 0.218902,
+    "cleanup_s": 0.164535,
+    "total_through_cleanup_s": 0.383437,
+    "verified_retained_commits": {
+      "a": "405e69f8ea2bc029cf274b78cf3719c92e9e34dd",
+      "b": "074aa2f446e95ea5814ce524bd3c2754c1866f80"
+    }
+  },
+  "conditions": "Single runner, local Git source, warm OS page cache, empty private database and object store per TreeHarbor trial. Mirror preparation is reported separately. Git controls use two full linked worktrees with durable branch commits. The old native number ends at its clean import receipt; the clean candidate saves both changes before cleanup. Its separate fault run includes restart and layer deletion before native acceptance. Network fetch, initial deployment/service bootstrap and builds are outside the timed intervals."
+}
