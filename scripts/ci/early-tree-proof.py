@@ -2,6 +2,7 @@
 """Compare full workspaces from one local Git mirror and recover two real changes after an import fault."""
 
 import argparse
+from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -67,17 +68,18 @@ def git_control(mirror, root, base, other):
     refs = {lane: 'control-' + root.name + '-' + lane for lane in LANES}
     start = monotonic()
 
-    def command(directory, *argv):
-        return run('git', '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=CI fixture',
-                   '-c', 'user.email=ci@example.invalid', '-c', 'core.fsync=all', '-c', 'core.fsyncMethod=fsync',
-                   '-C', directory, *argv, env=ENV)
+    def command(directory, *argv, durable=False):
+        fsync = ('-c', 'core.fsync=all', '-c', 'core.fsyncMethod=fsync') if durable else ()
+        return run('git', '-c', 'core.hooksPath=/dev/null', '-c', 'checkout.workers=2',
+                   '-c', 'user.name=CI fixture', '-c', 'user.email=ci@example.invalid',
+                   *fsync, '-C', directory, *argv, env=ENV)
 
     def add(lane):
         command(mirror, 'worktree', 'add', '--quiet', '-b', refs[lane], workspaces[lane], REV)
 
     def save(lane):
-        command(workspaces[lane], 'add', '--', TARGET)
-        command(workspaces[lane], 'commit', '--quiet', '-m', 'Retain independent source edit ' + lane)
+        command(workspaces[lane], 'add', '--', TARGET, durable=True)
+        command(workspaces[lane], 'commit', '--quiet', '-m', 'Retain independent source edit ' + lane, durable=True)
 
     with ThreadPoolExecutor(2) as pool:
         list(pool.map(add, LANES))
@@ -131,22 +133,22 @@ def old_receipt(binary, mirror, directory):
             s.admin('token-revoke', *s.scope, '--token-id', token)
 
 
-def counts(container):
+def counts(container, database):
     sql = ('SELECT (SELECT count(*) FROM th_source_upload_items WHERE complete),'
            '(SELECT count(*) FROM th_bases),(SELECT count(*) FROM th_agent_runs),'
            '(SELECT count(*) FROM th_changesets),(SELECT count(*) FROM th_change_versions)')
     raw = run('docker', 'exec', container, 'psql', '-XAtq', '-v', 'ON_ERROR_STOP=1', '-U', 'treeharbor_test',
-              '-d', 'treeharbor_test', '-c', sql).stdout
+              '-d', database, '-c', sql).stdout
     return dict(zip(('complete_items', 'bases', 'runs', 'changes', 'versions'), map(int, raw.strip().split(b'|')), strict=True))
 
 
-def interrupt(s, owner, mirror, container, start, capture_done):
+def interrupt(s, owner, mirror, container, database, start, capture_done):
     timings = pack(mirror, s.root, s.binary, start)
     with subprocess.Popen(import_command(s, owner), env=s.env, stdout=subprocess.PIPE) as proc:
         try:
             deadline = monotonic() + 180
             while proc.poll() is None and monotonic() < deadline:
-                observation = counts(container)
+                observation = counts(container, database)
                 if observation['complete_items'] and not observation['bases']:
                     proc.send_signal(signal.SIGSTOP)
                     if not capture_done.wait(timeout=40):
@@ -154,9 +156,10 @@ def interrupt(s, owner, mirror, container, start, capture_done):
                     proc.kill()
                     assert proc.wait(timeout=10) == -signal.SIGKILL
                     assert (s.root / 'import.json').is_file()
-                    after = counts(container)
+                    after = counts(container, database)
                     assert after['complete_items'] and not after['bases'] and not after['changes']
-                    return {**timings, 'sigkill_s': elapsed(start), 'exit_signal': 'SIGKILL', 'after_kill': after}
+                    return {**timings, 'sigkill_s': elapsed(start), 'exit_signal': 'SIGKILL', 'after_kill': after,
+                            'upload': json.loads((s.root / 'import.json').read_bytes())['upload']}
                 sleep(0.15)
             raise RuntimeError('Did not interrupt an actual partially accepted import before the base receipt')
         finally:
@@ -187,8 +190,26 @@ def export_both(s, owner, bridge, binding, changes, original):
     return proof
 
 
-def trial(args, mirror, base, other):
-    s, owner, bridge, agent, tokens, setup = service_for(args.binary, args.root / 'new', 'treeharbor_test')
+def admit(s, owner, mirror, start):
+    stages = pack(mirror, s.root, s.binary, start)
+    receipt = json.loads(run(*import_command(s, owner), env=s.env, timeout=420).stdout)['result']
+    return {**stages, 'receipt_s': elapsed(start), 'receipt': receipt}
+
+
+def remove_layers(state, tool):
+    tool('early-tree', 'detach')
+    # The kernel creates privileged OverlayFS workdirs. Only clean up the five fixed
+    # layer paths after verifying the operator has detached every mount.
+    layers = [state / name for name in ('lower', 'base', 'upper', 'work', 'workspaces')]
+    mounts = {row.split()[4] for row in Path('/proc/self/mountinfo').read_text().splitlines()}
+    assert not any(m == str(state) or m.startswith(str(state) + '/') for m in mounts)
+    run('sudo', '-n', 'rm', '-rf', '--', *layers)
+    assert all(not path.exists() for path in layers)
+
+
+def trial(args, mirror, base, other, *, fault):
+    database = 'treeharbor_test' if fault else 'uninterrupted'
+    s, owner, bridge, agent, tokens, setup = service_for(args.binary, args.root / database, database)
     state, binding = s.root / 'pair', uid()
     def tool(example, action, *argv):
         command = args.examples / example / ('workspace.py' if example == 'early-tree' else 'controller.py')
@@ -196,64 +217,76 @@ def trial(args, mirror, base, other):
                               env=ENV, timeout=240).stdout)
 
     try:
-        with s.serving(owner):
+        with ExitStack() as hosts:
+            hosts.enter_context(s.serving(owner))
             profile = s.client(owner, 'profile-put', '--key', uid(), *FENCE, '--full')['result']['profile_digest']
             s.request(owner, 'bind', binding=binding, specification=setup)
-            assert counts(args.pg_container)['bases'] == 0
+            assert counts(args.pg_container, database)['bases'] == 0
             start = monotonic()
             capture_done = Event()
             with ThreadPoolExecutor(1) as pool:
-                importer = pool.submit(interrupt, s, owner, mirror, args.pg_container, start, capture_done)
+                if fault:
+                    importer = pool.submit(interrupt, s, owner, mirror, args.pg_container, database, start, capture_done)
+                else:
+                    importer = pool.submit(admit, s, owner, mirror, start)
                 pair = tool('early-tree', 'prepare', '--source', mirror, '--git-commit', REV, '--path', TARGET,
                             '--tenant', TENANT, '--repository', s.repository, '--epoch', '1')
                 ready = elapsed(start)
                 writes = write_pair(pair['workspaces'], base, other, start)
-                before = counts(args.pg_container)
-                assert before['bases'] == before['changes'] == 0
                 records = tool('early-checkout', 'capture')
                 capture = elapsed(start)
                 for lane in LANES:
                     assert records[lane]['sha256'] == hashlib.sha256(edited(base, lane)).hexdigest()
                 capture_done.set()
-                tool('early-tree', 'detach')
-                # The kernel creates privileged OverlayFS workdirs. Delete only the five disposable
-                # layer paths after proving their mountpoints have been detached.
-                layers = [state / name for name in ('lower', 'base', 'upper', 'work', 'workspaces')]
-                mounts = {row.split()[4] for row in Path('/proc/self/mountinfo').read_text().splitlines()}
-                assert not any(m == str(state) or m.startswith(str(state) + '/') for m in mounts)
-                run('sudo', '-n', 'rm', '-rf', '--', *layers)
-                assert all(not path.exists() for path in layers)
-                detached = elapsed(start)
-                fault = importer.result()
-        with s.serving(owner):
-            assert records == tool('early-checkout', 'capture')
-            for lane in LANES:
-                assert (state / 'captured' / lane).read_bytes() == edited(base, lane)
-            resumed = json.loads(run(*import_command(s, owner), env=s.env, timeout=420).stdout)['result']
-            admitted = elapsed(start)
+                before = counts(args.pg_container, database)
+                assert before['bases'] == before['changes'] == 0
+                if fault:
+                    cleanup_start = monotonic()
+                    remove_layers(state, tool)
+                    cleanup_s, detached = elapsed(cleanup_start), elapsed(start)
+                stages = importer.result()
+            if fault:
+                hosts.close()
+                hosts.enter_context(s.serving(owner))
+                assert records == tool('early-checkout', 'capture')
+                for lane in LANES:
+                    assert (state / 'captured' / lane).read_bytes() == edited(base, lane)
+                receipt = json.loads(run(*import_command(s, owner), env=s.env, timeout=420).stdout)['result']
+                assert receipt['upload'] == stages['upload'] and receipt['state'] == 'completed'
+                admitted = elapsed(start)
+            else:
+                receipt, admitted = stages.pop('receipt'), stages['receipt_s']
             submit = ('--treeharbor', s.binary, '--socket', s.socket, '--credential-file', agent, '--pack', s.root/'pack',
                       '--import-state', s.root/'import.json', '--profile-digest', profile)
             saved = tool('early-checkout', 'submit', *submit)
             accepted = elapsed(start)
-            assert saved['base'] == resumed['revision'] and saved['git_revision'] == 'git:sha1:' + REV
+            assert saved['base'] == receipt['revision'] and saved['git_revision'] == 'git:sha1:' + REV
             for field in ('changeset', 'run', 'workspace', 'result_snapshot'):
                 assert len({change[field] for change in saved['changes']}) == 2
+            if not fault:
+                cleanup_start = monotonic()
+                remove_layers(state, tool)
+                cleanup_s, detached = elapsed(cleanup_start), elapsed(start)
             for change in saved['changes']:
                 assert change['base_revision'] == saved['base'] and change['version'] == 1
                 assert s.client(agent, 'api-run-status', '--run', change['run'])['result']['state'] == 'closed'
             assert tool('early-checkout', 'submit', *submit) == saved
-            after = counts(args.pg_container)
+            after = counts(args.pg_container, database)
             assert after['bases'] == 1 and after['runs'] == after['changes'] == after['versions'] == 2
             for path in (state, s.root / 'pack'):
                 shutil.rmtree(path)
             (s.root / 'source.bundle').unlink()
             cleaned = elapsed(start)
-            proof = export_both(s, owner, bridge, binding, saved['changes'], base)
-        return {'workspaces_ready_s': ready, 'write_s': writes, 'capture_s': capture,
-                'workspace_cleanup_s': round(detached - capture, 6), 'layers_deleted_at_s': detached,
-                'native_counts_after_both_writes': before, 'fault': fault, 'resumed_source_receipt_s': admitted,
-                'both_changesets_saved_s': accepted, 'replay_and_remove_capture_completed_s': cleaned,
-                'after_replay': after, 'both_exports_verified_s': elapsed(start), 'exports': proof}
+            result = {'workspaces_ready_s': ready, 'write_s': writes, 'capture_s': capture,
+                      'workspace_cleanup_s': cleanup_s, 'layers_deleted_at_s': detached,
+                      'native_counts_after_capture': before, 'import_stages': stages, 'source_receipt_s': admitted,
+                      'both_changesets_saved_s': accepted, 'replay_and_remove_capture_completed_s': cleaned,
+                      'native_base': saved['base'], 'result_snapshots': [c['result_snapshot'] for c in saved['changes']],
+                      'after_replay': after}
+            if fault:
+                result['exports'] = export_both(s, owner, bridge, binding, saved['changes'], base)
+                result['both_exports_verified_s'] = elapsed(start)
+            return result
     finally:
         for token in tokens:
             s.admin('token-revoke', *s.scope, '--token-id', token)
@@ -283,13 +316,17 @@ def main():
     print('Two Git worktrees retained and verified before trial', flush=True)
     report['previous_full_native_earliest_possible_edit'] = old_receipt(args.previous_binary, mirror, args.root / 'old')
     print('Previous full native import measured', flush=True)
-    report['early_full_tree'] = trial(args, mirror, base, other)
+    report['early_clean'] = trial(args, mirror, base, other, fault=False)
+    print('Both changes saved from fresh clean import', flush=True)
+    report['early_full_tree'] = trial(args, mirror, base, other, fault=True)
+    for field in ('native_base', 'result_snapshots'):
+        assert report['early_clean'][field] == report['early_full_tree'][field]
     report['git_after'] = git_control(mirror, args.root / 'after', base, other)
     report['conditions'] = ('Single runner, local Git source, warm OS page cache, empty private database and '
                             'object store per TreeHarbor trial. Mirror preparation is reported separately. Git controls use '
                             'two full linked worktrees with durable branch commits. The old native number ends at its '
-                            'clean import receipt; the new durable number includes one deliberate crash, restart and cleanup. '
-                            'Network fetch, deployment and builds are outside the timed intervals.')
+                            'clean import receipt; the clean candidate saves both changes before cleanup. Its separate fault run includes restart and layer deletion before native acceptance. '
+                            'Network fetch, initial deployment/service bootstrap and builds are outside the timed intervals.')
     args.output.write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report, indent=2))
 

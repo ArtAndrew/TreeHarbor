@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 import subprocess
 import tempfile
 import uuid
@@ -70,16 +71,10 @@ def git(source, *args):
     return subprocess.check_output(["git", "-C", source, "--literal-pathspecs", *args], env=env)
 
 
-def existing_workspace_pair(state, selection):
-    private_dir(state)
-    if not (state / "intent.json").is_file():
-        raise ValueError("incomplete controller state: preserve any edits here and prepare in a fresh state directory")
-    intent = load(state / "intent.json")
-    require({key: value for key, value in intent.items() if key != "tasks"} == selection,
-            "this state already belongs to a different request; use another state directory")
-    require(set(intent["tasks"]) == set(LABELS), "damaged task identities")
+def check_task_identities(tasks):
+    require(set(tasks) == set(LABELS), "damaged task identities")
     identifiers = []
-    for task in intent["tasks"].values():
+    for task in tasks.values():
         require(set(task) == {"workspace", "run", "upload", "changeset"}, "damaged task identities")
         for value in task.values():
             require(isinstance(value, str), "damaged task identity")
@@ -87,6 +82,16 @@ def existing_workspace_pair(state, selection):
             require(str(parsed) == value and parsed.int != 0, "damaged task identity")
             identifiers.append(value)
     require(len(set(identifiers)) == len(identifiers), "duplicate task identities")
+
+
+def existing_workspace_pair(state, selection):
+    private_dir(state)
+    if not (state / "intent.json").is_file():
+        raise ValueError("incomplete controller state: preserve any edits here and prepare in a fresh state directory")
+    intent = load(state / "intent.json")
+    require({key: value for key, value in intent.items() if key != "tasks"} == selection,
+            "this state already belongs to a different request; use another state directory")
+    check_task_identities(intent["tasks"])
     require(not (state / "captured").exists(), "already captured; resume submit using the same state")
     preimage_file = "editable-original" if "input" in selection else "original"
     require(hashlib.sha256((state / preimage_file).read_bytes()).hexdigest() == selection["preimage_sha256"],
@@ -196,6 +201,19 @@ def full_tree_workspace():
     return module
 
 
+def check_copyup_metadata(upper, lower):
+    # OverlayFS may annotate copied-up entries. Ordinary user metadata and ACL
+    # changes have no representation in a Git ChangeSet.
+    internal = {"trusted.overlay.origin", "trusted.overlay.impure", "trusted.overlay.metacopy"}
+    lower_attrs = set(os.listxattr(lower, follow_symlinks=False))
+    attrs = set(os.listxattr(upper, follow_symlinks=False)) - internal
+    require(attrs == lower_attrs, "unexpected extended metadata in the workspace")
+    for attr in attrs:
+        require(not attr.startswith(("trusted.overlay.", "user.overlay."))
+                and os.getxattr(upper, attr, follow_symlinks=False) == os.getxattr(lower, attr, follow_symlinks=False),
+                "unexpected extended metadata in the workspace")
+
+
 def tree_edit(state, label, path):
     """The operator has stopped all writers. Only the declared file may be copied up."""
     upper = state / "upper" / label
@@ -207,12 +225,10 @@ def tree_edit(state, label, path):
         require(stat.S_ISDIR(view.lstat().st_mode) and set(os.listdir(view)) == set(os.listdir(lower))
                 and stat.S_IMODE(view.stat().st_mode) == stat.S_IMODE(lower.stat().st_mode),
                 "workspace directory differs from the pinned tree")
-        # Redirects and opaque directories can substitute or hide lower files
-        # without leaving an ordinary entry for each affected path in the upper.
-        require(not any(name.endswith((".overlay.redirect", ".overlay.opaque"))
-                        for name in os.listxattr(upper)), "redirected or opaque workspace directory")
+        check_copyup_metadata(upper, lower)
         upper, lower, view = upper / part, lower / part, view / part
     require(stat.S_ISREG(upper.lstat().st_mode), "expected a regular edited file in the overlay")
+    check_copyup_metadata(upper, lower)
     return stopped_file(view)
 
 
@@ -242,11 +258,13 @@ def capture(state, intent):
         return read_captured(state, intent)
     tree = intent.get("version") == 3
     if tree:
+        check_task_identities(intent["tasks"])
         workspace = full_tree_workspace()
         workspace.repo_path(intent["path"].encode())
-        workspace.verify_lower(state, intent)
+        workspace.check_lower_mount(state)
         original, mode = stopped_file(state / "lower" / intent["path"])
-        require(hashlib.sha256(original).hexdigest() == intent["preimage_sha256"]
+        require((state / "tree-original").read_bytes() == original
+                and hashlib.sha256(original).hexdigest() == intent["preimage_sha256"]
                 and intent["mode"] == ("100755" if mode & stat.S_IXUSR else "100644"),
                 "declared preimage differs from the pinned file")
     metadata = {}
@@ -261,7 +279,9 @@ def capture(state, intent):
             directory = state / "workspaces" / label
             private_dir(directory)
             if tree:
-                workspace.verify_mount(state, label)
+                # Hash every visible path with the declared file restored to its
+                # preimage. Kernel-owned xattrs may be invisible to this uid.
+                workspace.verify_view(state, intent, label)
                 data, file_mode = tree_edit(state, label, intent["path"])
             else:
                 require(set(os.listdir(directory)) == names, "unexpected added or removed file")
@@ -290,6 +310,13 @@ def expect(actual, **fields):
     require(all(actual.get(key) == value for key, value in fields.items()), "service receipt identity mismatch")
 
 
+def blob_id(data):
+    # Canonical core::Object v1 blob frame. The captured digest hashes raw
+    # bytes; the operations submitted to the service address framed objects.
+    frame = b"treeharbor\0" + struct.pack(">HBQ", 1, 1, len(data)) + data
+    return "sha256:" + hashlib.sha256(frame).hexdigest()
+
+
 def submit(args, intent):
     state = args.state
     raw_manifest = (args.pack / "manifest.json").read_bytes()
@@ -314,6 +341,17 @@ def submit(args, intent):
         input_bytes = (state / "input").read_bytes()
         require(hashlib.sha256(input_bytes).hexdigest() == context["preimage_sha256"], "damaged local input")
     captured = read_captured(state, intent)
+    expected_ops = {}
+    if tree:
+        for label in LABELS:
+            file = state / "captured" / label
+            ops = [{"path_hex": intent["path"].encode().hex(),
+                    "expected": {"mode": int(intent["mode"], 8), "object": blob_id(original)},
+                    "replacement": {"mode": int(captured[label]["mode"], 8), "object": blob_id(file.read_bytes())}}]
+            saved_ops = state / (label + "-operations.json")
+            if saved_ops.exists():
+                require(load(saved_ops) == ops, "saved operations do not match captured bytes")
+            expected_ops[label] = ops
     admission = {"base": base, "snapshot": snapshot, "profile": args.profile_digest}
     bound = state / "admission.json"
     if bound.exists():
@@ -374,9 +412,12 @@ def submit(args, intent):
                 "--run", run, "--generation", "1")
             replacement = cli("change-put", "--upload", ids["upload"], "--file", file)["object"]
             require(DIGEST.fullmatch(replacement), "invalid accepted replacement object")
-            save_json(ops_path, [{"path_hex": intent["path"].encode().hex(),
-                      "expected": {"mode": int(intent["mode"], 8), "object": preimage},
-                      "replacement": {"mode": int(captured[label]["mode"], 8), "object": replacement}}])
+            operations = [{"path_hex": intent["path"].encode().hex(),
+                           "expected": {"mode": int(intent["mode"], 8), "object": preimage},
+                           "replacement": {"mode": int(captured[label]["mode"], 8), "object": replacement}}]
+            if tree:
+                require(operations == expected_ops[label], "service object IDs differ from the sealed edit")
+            save_json(ops_path, operations)
         accepted = cli("change-submit", "--key", "accept-" + run, *fence, "--upload", ids["upload"],
                        "--changeset", change, "--previous-version", "0", "--operations", ops_path)
         expect(accepted, run=run, changeset=change, version=1, state="accepted", base_revision=base,

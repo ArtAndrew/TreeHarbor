@@ -33,7 +33,8 @@ def require(ok, message):
 def git_command(source, *args):
     env = dict(PATH=os.defpath, LC_ALL="C", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1", GIT_TERMINAL_PROMPT="0")
-    return ["git", "--no-pager", "-c", "core.hooksPath=/dev/null", "-C", source, "--literal-pathspecs", *args], env
+    return ["git", "--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never",
+            "-C", source, "--literal-pathspecs", *args], env
 
 
 def git(source, *args, limit=MAX_LIST):
@@ -140,7 +141,7 @@ def materialize(source, dest, entries, tree, algo, editable):
                     require(len(data) == size and p.stdout.read(1) == b"\n" and git_hash(algo, b"blob", data) == oid,
                             "Git blob data differs from pinned tree")
                     path = dest / key
-                    with path.open("xb") as out:
+                    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
                         out.write(data)
                     if mode == b"100755":
                         path.chmod(0o700)
@@ -156,7 +157,19 @@ def materialize(source, dest, entries, tree, algo, editable):
 def verify_lower(state, intent):
     """Recompute the complete Git identity before stopped-file capture."""
     check_lower_mount(state)
-    root = state / "lower"
+    verify_tree(state / "lower", intent)
+
+
+def verify_view(state, intent, label):
+    """Replacing the declared edit with its preimage must restore this worker's pinned tree."""
+    verify_mount(state, label)
+    original = (state / "tree-original").read_bytes()
+    require(len(original) <= MAX_EDIT and hashlib.sha256(original).hexdigest() == intent["preimage_sha256"],
+            "damaged original file")
+    verify_tree(state / "workspaces" / label, intent, original)
+
+
+def verify_tree(root, intent, original=None):
     algo = intent["git_revision"].split(":")[1]
     found = {}
     total = 0
@@ -166,20 +179,27 @@ def verify_lower(state, intent):
         for entry in os.scandir(directory):
             path = Path(entry.path)
             key = repo_path(os.fsencode(path.relative_to(root)))
-            require(len(found) < MAX_ENTRIES, "too many files in lower")
+            require(len(found) < MAX_ENTRIES, "too many files in workspace tree")
             if entry.is_dir(follow_symlinks=False):
                 found[key] = (b"040000", None)
                 visit(path)
             else:
                 st = entry.stat(follow_symlinks=False)
-                total += st.st_size
-                require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size <= MAX_FILE and total <= MAX_BYTES,
-                        "unexpected file in lower")
-                data = path.read_bytes()
-                require(len(data) == st.st_size, "lower changed while reading")
-                found[key] = (b"100755" if st.st_mode & stat.S_IXUSR else b"100644", git_hash(algo, b"blob", data))
+                require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size <= MAX_FILE,
+                        "unexpected file in workspace tree")
+                if original is not None and key == intent["path"]:
+                    require(st.st_size <= MAX_EDIT, "edited file exceeds 1 MiB")
+                    data = original
+                    mode = intent["mode"].encode()
+                else:
+                    data = path.read_bytes()
+                    require(len(data) == st.st_size, "workspace tree changed while reading")
+                    mode = b"100755" if st.st_mode & stat.S_IXUSR else b"100644"
+                total += len(data)
+                require(total <= MAX_BYTES, "workspace tree exceeds the supported size")
+                found[key] = (mode, git_hash(algo, b"blob", data))
     visit(root)
-    require(tree_id(found, algo) == intent["git_tree"], "lower contents differ from the pinned Git tree")
+    require(tree_id(found, algo) == intent["git_tree"], "workspace contents differ from the pinned Git tree")
 
 
 def mount_info(path):
@@ -217,7 +237,7 @@ def verify_mount(state, label):
             "unexpected overlay mount for this task")
 
 
-def mount_views(state):
+def mount_views(state, *, verify_saved=None):
     backing, lower = state / "base", state / "lower"
     if not mount_info(lower):
         require(not any(lower.iterdir()), "nonempty lower mountpoint")
@@ -226,6 +246,8 @@ def mount_views(state):
     if not FLAGS | {"ro"} <= mount_info(lower)[0]:
         admin("mount", "-o", "remount,bind,ro,nodev,nosuid,noexec", lower)
     check_lower_mount(state)
+    if verify_saved is not None:
+        verify_lower(state, verify_saved)
     for label in LABELS:
         view = state / "workspaces" / label
         if not mount_info(view):
@@ -241,6 +263,10 @@ def detach(state):
         if mount_info(view):
             verify_mount(state, label)
             admin("umount", view)
+        # The kernel may leave this empty, mode-000 directory after umount.
+        residual = state / "work" / label / "work"
+        if residual.exists():
+            residual.rmdir()
     lower = state / "lower"
     if mount_info(lower):
         require(os.path.samefile(state / "base", lower), "another mount owns the lower path")
@@ -257,7 +283,7 @@ def syncdir(path):
 
 
 def save(path, content):
-    with path.open("xb") as f:
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
         f.write(content)
         f.flush()
         os.fsync(f.fileno())
@@ -290,16 +316,17 @@ def prepare(args):
     algo, tree = commit_tree(source, args.git_commit)
     selection = dict(version=3, tenant=args.tenant, repository=args.repository, epoch=args.epoch,
                      git_revision=f"git:{algo}:{args.git_commit}", git_tree=tree, path=path)
+    fresh = False
     with contextlib.ExitStack() as stack:
         if not state.exists():
             tmp = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=".th-early-tree-", dir=state.parent)))
             stage = tmp / "pair"
             stage.mkdir(mode=0o700)
             for name in ("base", "lower", "workspaces", "upper", "work"):
-                (stage / name).mkdir()
+                (stage / name).mkdir(mode=0o700)
             for label in LABELS:
                 for name in ("workspaces", "upper", "work"):
-                    (stage / name / label).mkdir()
+                    (stage / name / label).mkdir(mode=0o700)
             entries = manifest(source, tree, path)
             original = materialize(source, stage / "base", entries, tree, algo, path)
             tasks = {label: {key: str(uuid.uuid4()) for key in ("workspace", "run", "upload", "changeset")} for label in LABELS}
@@ -311,14 +338,25 @@ def prepare(args):
             with locked(state.parent, os.O_RDONLY | os.O_DIRECTORY):
                 if not state.exists():
                     stage.rename(state)
+                    fresh = True
                 syncdir(state.parent)
     with locked(state / "lock", os.O_RDWR):
         intent = json.loads((state / "intent.json").read_bytes())
         require(all(intent.get(k) == v for k, v in selection.items()), "this pair belongs to another request")
+        tasks = intent["tasks"]
+        ids = []
+        require(set(tasks) == set(LABELS), "damaged task identities")
+        for task in tasks.values():
+            require(set(task) == {"workspace", "run", "upload", "changeset"}, "damaged task identities")
+            for value in task.values():
+                require(isinstance(value, str) and str(uuid.UUID(value)) == value and uuid.UUID(value).int,
+                        "damaged task identity")
+                ids.append(value)
+        require(len(set(ids)) == len(ids), "duplicate task identity")
         require(not (state / "captured").exists(), "already captured; resume submission")
         require(hashlib.sha256((state / "tree-original").read_bytes()).hexdigest() == intent["preimage_sha256"],
                 "damaged original file")
-        mount_views(state)
+        mount_views(state, verify_saved=None if fresh else intent)
     return {"git_revision": selection["git_revision"], "workspaces": {k:str(state / "workspaces" / k) for k in LABELS}}
 
 

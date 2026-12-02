@@ -2,6 +2,7 @@
 """Exercise early workspace publication with independent controller processes."""
 
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,10 @@ import stat
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest import mock
+import uuid
 
 
 CONTROLLER = Path(__file__).resolve().parents[1] / "examples/early-checkout/controller.py"
@@ -184,6 +188,108 @@ class EarlyPrepare(unittest.TestCase):
             with self.subTest(options=options):
                 self.assertNotEqual(self.cli([*self.args, *options], check=False).returncode, 0)
                 self.assertFalse(self.state.exists())
+
+
+class FullTreeCapture(unittest.TestCase):
+    """Crash points in the durable handoff. The hosted trial exercises kernel mounts."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+        spec = importlib.util.spec_from_file_location("controller", CONTROLLER)
+        self.controller = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.controller)
+        original = b"base\n"
+        self.edit = Path("nested") / "file.rs"
+        (self.state / "tree-original").write_bytes(original)
+        tasks = {label: {key: str(uuid.uuid4()) for key in ("workspace", "run", "upload", "changeset")}
+                 for label in ("a", "b")}
+        self.intent = {"version": 3, "git_revision": "git:sha1:" + "1" * 40,
+                       "git_tree": "2" * 40, "path": str(self.edit), "mode": "100644",
+                       "tasks": tasks,
+                       "preimage_sha256": hashlib.sha256(original).hexdigest()}
+        for parent in ("lower", "upper/a", "upper/b", "workspaces/a", "workspaces/b"):
+            root = self.state / parent
+            root.mkdir(parents=True, mode=0o700)
+            (root / self.edit.parent).mkdir(mode=0o700)
+            (root / self.edit).write_bytes(original if parent == "lower" else b"same edit\n")
+            if not parent.startswith("upper"):
+                (root / "context.rs").write_bytes(b"read-only input")
+        workspace = self.controller.full_tree_workspace()
+        for target, key, override in ((workspace, "verify_view", mock.Mock()),
+                                      (workspace, "check_lower_mount", mock.Mock()),
+                                      (self.controller, "full_tree_workspace", lambda: workspace)):
+            patcher = mock.patch.object(target, key, override)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        if not hasattr(os, "listxattr"):
+            patcher = mock.patch.object(os, "listxattr", lambda path, **kw: (), create=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_undeclared_edit_blocks_both_captures(self):
+        outside = self.state / "upper/b/context.rs"
+        outside.write_bytes(b"unexpected change")
+        with self.assertRaisesRegex(ValueError, "outside the declared file"):
+            self.controller.capture(self.state, self.intent)
+        self.assertFalse((self.state / "captured").exists())
+        outside.unlink()
+        self.controller.capture(self.state, self.intent)
+
+    def test_untracked_directory_metadata_blocks_capture(self):
+        directory = self.state / "upper/b/nested"
+        for attribute in ("user.agent", "trusted.overlay.redirect", "trusted.overlay.opaque"):
+            with self.subTest(attribute=attribute):
+                attrs = lambda path, **kw: [attribute] if path == directory else []
+                with mock.patch.object(os, "listxattr", side_effect=attrs):
+                    with self.assertRaisesRegex(ValueError, "unexpected extended metadata"):
+                        self.controller.capture(self.state, self.intent)
+                self.assertFalse((self.state / "captured").exists())
+
+    def test_wrong_operation_rejected_before_service_request_on_resume(self):
+        controller, state, intent = self.controller, self.state, self.intent
+        intent.update(tenant="ci", repository=str(uuid.uuid4()), epoch=1)
+        controller.capture(state, intent)
+        pack = state / "pack"
+        pack.mkdir()
+        manifest = {"version": 4, "selection": "full", "source_revision": intent["git_revision"],
+                    "commit": "sha256:" + "a" * 64, "snapshot": "sha256:" + "b" * 64}
+        raw = json.dumps(manifest).encode()
+        (pack / "manifest.json").write_bytes(raw)
+        journal = state / "import.json"
+        controller.save_json(journal, {"version": 1, "tenant": "ci", "repository": intent["repository"],
+                             "authority": "connected", "epoch": 1, "commit": manifest["commit"],
+                             "pack_fingerprint": "sha256:" + hashlib.sha256(b"treeharbor-source-pack\0v4\0" + raw).hexdigest()})
+        controller.save_json(state / "a-operations.json", [{"path_hex": b"other-path".hex()}])
+        with self.assertRaisesRegex(ValueError, "do not match captured bytes"):
+            controller.submit(SimpleNamespace(state=state, pack=pack, import_state=journal), intent)
+
+    def test_retry_before_and_after_capture_publication(self):
+        controller, state, intent = self.controller, self.state, self.intent
+        with mock.patch.object(Path, "rename", side_effect=OSError("before rename")):
+            with self.assertRaisesRegex(OSError, "before rename"):
+                controller.capture(state, intent)
+        self.assertFalse((state / "captured").exists())
+        real_sync = controller.syncdir
+
+        def lost_ack(directory):
+            if directory == state:
+                raise OSError("after rename")
+            real_sync(directory)
+
+        with mock.patch.object(controller, "syncdir", side_effect=lost_ack):
+            with self.assertRaisesRegex(OSError, "after rename"):
+                controller.capture(state, intent)
+        (state / "workspaces").rename(state / "detached")
+        files = controller.capture(state, intent)
+        self.assertEqual(files["a"], files["b"])
+        self.assertEqual(files["a"]["sha256"], hashlib.sha256(b"same edit\n").hexdigest())
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            controller.capture(state, dict(intent, tasks={"a": {"run": "other"}, "b": intent["tasks"]["b"]}))
+        (state / "captured/b").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "damaged capture"):
+            controller.capture(state, intent)
 
 
 if __name__ == "__main__":
