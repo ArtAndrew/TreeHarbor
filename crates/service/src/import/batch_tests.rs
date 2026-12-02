@@ -1,6 +1,30 @@
 use super::*;
 use hyper::StatusCode;
 
+#[test]
+fn frame_reader_leaves_the_next_object_for_the_next_window() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    use treeharbor_storage::{LocalStore, TenantId};
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let store = LocalStore::open(dir.path(), &TenantId::new("batch-reader").unwrap()).unwrap();
+    let small = Object::Blob(vec![7]);
+    let large = Object::Blob(vec![8; source_batch::MAX_BYTES]);
+    let first = store.put(&small).unwrap();
+    let second = store.put(&large).unwrap();
+    let missing = Object::Blob(vec![9]).id().unwrap();
+    let ids = [first, second, missing];
+    let frames = read_frames(&store, &ids).unwrap();
+    assert_eq!(frames.len(), 2);
+    for (frame, expected) in frames.iter().zip([small, large]) {
+        assert!(frame.is_blob);
+        assert_eq!(frame.id, expected.id().unwrap());
+        assert_eq!(frame.frame, expected.encode().unwrap());
+    }
+    assert!(read_frames(&store, &ids[frames.len()..]).is_err());
+}
+
 #[tokio::test]
 async fn batch_hints_and_legacy_fallback_roundtrip_over_the_local_socket() {
     use bytes::Bytes;

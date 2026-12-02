@@ -12,7 +12,11 @@ def rows(path):
     parent, child = revisions[0], revisions[6]
     systems = ["treeharbor", "git-worktree"]
     assert parent != child and revisions == [parent] * 6 + [child] * 6 + [parent]
-    assert report["tracked_files"] == 8195 and report["git_import_layout"] == "packed-v4"
+    fixtures = {
+        ("d2784632f690f8e2a226f0f4e084f7bd9f44bcc1", "43c4be83b4145f8d1dee7fbd1b6f195162d5162f"): 8195,
+        ("d170e13a3236e025dbddb0c6deed8d708a02e0e1", "20fa5ec3442c44c94100816867fb5dc394a91868"): 1414,
+    }
+    assert report["tracked_files"] == fixtures[parent, child] and report["git_import_layout"] == "packed-v4"
     assert report["git_checkout_workers"] == 2 and report["concurrency"] == 4
     expected = {(s, w, lane) for s in systems for w in range(13) for lane in range(4)}
     observations = report["observations"]
@@ -42,7 +46,7 @@ def rows(path):
 
 
 def main(args):
-    print("Elapsed seconds until all four tasks read a file, with 8,195 files and two source revisions.\n")
+    print("Elapsed seconds until all four tasks read a file, across two pinned source revisions.\n")
     print("| Run | System | Parent Git conversion | Parent admission | First batch + setup | Child first + setup | Median repeat | Total, 13 batches + setup |")
     print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |")
     for arg in args:

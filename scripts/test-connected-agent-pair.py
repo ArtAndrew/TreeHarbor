@@ -13,9 +13,10 @@ import unittest
 from unittest.mock import patch
 import uuid
 
-SPEC = importlib.util.spec_from_file_location("reference_pair", Path(__file__).resolve().parents[1] / "examples/connected-pr/agent-pair.py")
-pair = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(pair)
+SPEC = importlib.util.spec_from_file_location("pilot", Path(__file__).resolve().parents[1] / "examples/connected-pr/pilot.py")
+pilot = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(pilot)
+pair = pilot.pair
 
 
 def uid(n):
@@ -449,6 +450,148 @@ class PublicationTests(unittest.TestCase):
             pair.write_atomic(receipts / (a["label"] + "-prepared.json"), ready)
         pair.write_atomic(root / "settings.json", settings)
         return root / "settings.json", receipts, root / "generated.json"
+
+    def pilot_inputs(self, workspace_format="native"):
+        path, receipts, _ = self.setup_inputs(workspace_format)
+        s = pair.read_private(path)
+        s.pop("state")
+        commit = s.pop("git_revision").removeprefix("git:sha1:")
+        s["source_profile"] = "sha256:" + "6" * 64
+        for a in s["agents"]:
+            a.pop("workspace")
+            a["agent"] = "migration-v2"
+            a["task"] = "maintenance-" + a["label"]
+        return s, receipts, path.parent / "first-pair", commit
+
+    def test_pilot_recovers_lost_preparation_and_publishes_original_named_pair(self):
+        s, receipts, root, commit = self.pilot_inputs("git-compatible")
+        pilot.check_settings(s, root, commit)
+        original = self.c
+        builds = []
+        reads = []
+        publication = None
+
+        def runner(argv, stage):
+            nonlocal publication
+            def opt(flag):
+                return argv[argv.index(flag) + 1]
+            if ":" in stage:
+                if publication is None:
+                    publication = PublishingFake(pair.read_private(root / "pair.json"))
+                    publication.workspace_format = s["workspace_format"]
+                return publication(argv, stage)
+            reads.append(stage)
+            if stage == "github":
+                request = pair.read_private(Path(opt("--request")))
+                self.assertEqual(request["specification"]["git_revision"], "git:sha1:" + commit)
+                self.assertEqual(opt("--credential-file"), s["github"]["owner_credential"])
+                return {}
+            if stage == "github import":
+                source = pair.read_private(receipts / "import.json")
+                self.assertEqual(opt("--import"), pair.read_private(root / "import-request.json")["import"])
+                self.assertEqual(opt("--credential-file"), s["github"]["publisher_credential"])
+                return dict(source, **{"import": opt("--import")})
+            if stage == "workspace-new":
+                a = next(a for a in original["agents"] if opt("--credential-file") == a["credential"])
+                self.assertEqual(opt("--base"), original["baseline"]["revision"])
+                self.assertEqual(Path(opt("--state")).name, a["label"] + ".workspace.json")
+                pair.write_atomic(Path(opt("--state")), {"workspace": a["workspace"]})
+                return {"workspace": a["workspace"]}
+            label, step = stage.split()
+            receipt = pair.read_private(receipts / (label + "-prepared.json"))
+            self.assertEqual(opt("--workspace"), receipt["workspace"])
+            if step == "prepare":
+                self.assertEqual(opt("--git"), s["github"]["git"])
+                self.assertEqual(Path(opt("--git-import-pack")), root / "bridge-import" / "pack")
+                if label in builds:
+                    return {"state": "idle"}
+                builds.append(label)
+                if label == "A":
+                    raise pair.Error("command_unknown", "Fixture lost completed preparation reply.")
+            return receipt
+
+        def run():
+            return pilot.pilot(s, root, commit, runner, check=lambda *_: None)
+        with self.assertRaisesRegex(pair.Error, "lost completed"):
+            run()
+        self.assertIsNone(publication)
+        result = run()
+        self.assertEqual([result["agents"][k]["published_pull"]["number"] for k in ("A", "B")], [11, 12])
+        self.assertEqual(reads.count("github import"), 1)
+        self.assertEqual(reads.count("A reopen"), 1)
+        self.assertEqual(builds, ["A", "B"])
+        calls = [argv for label, argv in publication.calls if label.endswith(":request")]
+        self.assertEqual([args[args.index("--agent") + 1] for args in calls], ["migration-v2"] * 2)
+        self.assertEqual({args[args.index("--task") + 1] for args in calls}, {"maintenance-A", "maintenance-B"})
+        self.assertEqual(len(publication.remote_writes), 4)
+        observed = list(reads)
+        self.assertEqual(run(), result)
+        self.assertEqual(reads, observed)
+        self.assertEqual(len(publication.remote_writes), 4)
+        s["agents"][0]["task"] = "different"
+        with self.assertRaisesRegex(pair.Error, "original settings"):
+            run()
+        s["agents"][0]["task"] = "maintenance-A"
+        (root / "pair.json").unlink()
+        with self.assertRaisesRegex(pair.Error, "Restore the original pair"):
+            run()
+        self.assertEqual(reads, observed)
+
+    def test_pilot_preflight_checks_runtime_scope_and_exact_source_without_requesting_work(self):
+        s, _, root, commit = self.pilot_inputs()
+        root = root.parent
+        stages = []
+        authority = {"tenant": s["tenant"], "repository": s["repository"], "epoch": s["epoch"],
+                     "authority": "connected", "state": "active", "github_reconciliation_required": False}
+        engine = {"os": "linux", "arch": "x86_64", "cgroups": "2", "runtimes": {"runsc": {"path": "/usr/bin/runsc"}}}
+        def run(argv, stage):
+            stages.append(stage)
+            if stage == "Docker runtime":
+                self.assertEqual(argv[1:4], ["--host", "unix://" + s["engine_socket"], "info"])
+                return engine
+            if stage == "scope":
+                self.assertEqual(argv[-1], "repository-info")
+                return authority
+            if stage == "doctor":
+                return {"passed": True}
+            if stage == "source profile":
+                self.assertEqual(argv[-3:], ["profile-get", "--profile-digest", s["source_profile"]])
+                return {"profile_digest": s["source_profile"], "profile": {"kind": "full"}}
+            self.assertEqual(stage, "source compatibility")
+            self.assertEqual(argv[1], "git-import")
+            self.assertEqual(argv[argv.index("--commit")+1], "git:sha1:" + commit)
+            self.assertEqual(int(argv[argv.index("--max-bytes")+1]), pilot.MAX_BYTES)
+            self.assertEqual(int(argv[argv.index("--max-objects")+1]), pilot.MAX_OBJECTS)
+            self.assertTrue(Path(argv[argv.index("--output")+1]).parent.is_dir())
+            return {}
+        with patch.object(Path, "is_socket", return_value=True), patch.object(pilot.sys, "platform", "linux"), patch.object(Path, "is_file", return_value=True), \
+                patch.object(pilot.shutil, "which", return_value="/usr/bin/docker"), \
+                patch.object(pilot.os, "uname", return_value=SimpleNamespace(machine="x86_64")):
+            result = pilot.host_preflight(s, run, root, commit, root / "repo.bundle")
+            self.assertTrue(result["local_bundle_verified"])
+            self.assertFalse(result["runtime_execution_verified"])
+            self.assertEqual(stages, ["Docker runtime", "doctor", "scope", "scope", "scope", "source profile", "source compatibility"])
+            authority["github_reconciliation_required"] = True
+            with self.assertRaisesRegex(pair.Error, "Connected repository"):
+                pilot.host_preflight(s, run, root, commit)
+            engine["runtimes"] = {"runc": {}}
+            with self.assertRaisesRegex(pair.Error, "registered runsc"):
+                pilot.host_preflight(s, run, root, commit)
+
+    def test_pilot_rejects_bad_plan_before_import(self):
+        s, _, root, commit = self.pilot_inputs()
+        changes = [
+            lambda s: s["github"]["pulls"]["A"].update(draft=False),
+            lambda s: s["agents"][1].update(credential=s["agents"][0]["credential"]),
+            lambda s: s["agents"][1].update(task="foo bar"),
+            lambda s: s["agents"][0]["selection"].update(replace=["../host-file"]),
+        ]
+        for change in changes:
+            edited = deepcopy(s)
+            change(edited)
+            with self.assertRaises(pair.Error):
+                pilot.check_settings(edited, root, commit)
+        self.assertFalse(root.exists())
 
     def test_configure_once_then_resume_both_drafts_with_the_original_identities(self):
         settings, receipts, output = self.setup_inputs()

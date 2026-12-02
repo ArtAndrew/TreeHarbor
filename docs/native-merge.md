@@ -75,6 +75,11 @@ The library is a textual/tree merge engine, not an AST or semantic-conflict dete
 
 ## Resource boundaries
 
+When preparing a candidate or rebase, the service enumerates each distinct
+input snapshot once. If the target still has the agent's starting snapshot,
+the two inputs share a single file listing and traversal budget. A moved
+target with three different snapshots still requires three listings.
+
 Default per-operation bounds: 10,000 history commits; 20,000 directory reads;
 200,000 visited entries; 32 MiB cumulative path bytes; 128 MiB encoded reads and
 128 MiB staged writes. History reads share the byte budget with tree reads.

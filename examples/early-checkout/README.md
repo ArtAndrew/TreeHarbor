@@ -51,9 +51,23 @@ python3 "$example" submit --state "$state" --treeharbor "$(command -v treeharbor
 
 The final JSON contains two run IDs, two ChangeSet IDs, their common base and two result snapshots. The controller verifies the scoped import journal, checks the service's repository and epoch and compares admitted bytes and mode against the Git preimage. It closes each external context after saving its change.
 
+If `prepare` loses its response, repeat it with the same arguments and pinned Git source. It returns the original workspace paths and preserves task IDs and edits. Concurrent preparations of that pair share the published state. After capture, continue with `submit`. An interrupted older controller can leave a state directory without `intent.json`. Keep that directory, start in a fresh state directory and copy any intended edits from the old views before capture.
+
+An abruptly killed controller can leave a private `.treeharbor-prepare-*` staging directory beside the published state. Once all preparation processes using that parent have exited, these temporary directories can be removed. Agent views and journals live under the explicit `--state` path.
+
 If admission fails, keep the captured files and resume the same `source-import` with its original pack and state. A failed conversion requires a fresh pack directory built from the same commit. After a lost submission or close response, repeat `submit` using the same controller state, pack, journal, profile and owner. Its request keys and both ChangeSet IDs survive restart.
 
-The file views contain raw Git blob bytes, including in repositories with checkout filters or archive attributes. This example supports one existing regular or executable root-level file up to 1 MiB. Use it for jobs that actually require only that path. It rejects symlinks, extra files and deletions. The caller must stop and fence every writer before capture. The two shell commands above are trusted fixtures. For untrusted workers, pass only each task's own view into your execution sandbox and keep the Git repository, service socket, credentials and controller journal outside it.
+The file views contain raw Git blob bytes, including in repositories with checkout filters or archive attributes. The editable path must be an existing regular or executable root-level file up to 1 MiB. The controller rejects symlinks, undeclared files and deletions. Stop and fence every writer before capture. The two shell commands above are trusted fixtures. For untrusted workers, pass only each task's own view into your execution sandbox and keep the Git repository, service socket, credentials and controller journal outside it.
+
+## Edit a file using a pinned configuration
+
+For example, a migration may edit `shared.txt` using limits in `policy.json`. Add `--input policy.json` to the `prepare` command above. Both tasks get the two files from the same commit. Each writes its own `shared.txt`. Use `capture` and `submit` as above. Choose the full workspace when the task needs other files, nested paths or Git checkout transformations.
+
+The trusted controller must already have permission to disclose **both** paths to each worker before projecting them from local Git. If your only access decision comes from the TreeHarbor delivery profile, wait for import and fetch the files through the scoped service. For untrusted workers, also mount the input read-only in the external sandbox. The local copies have mode 0400 (0500 for executable input). A process that owns a file can change its permissions. Capture checks its final bytes and permissions after all writers have stopped.
+
+The additional input follows the same file type and 1 MiB limit as the editable path. Submission reads both baselines through the assigned profile and verifies their raw bytes and Git modes. The exported change contains only the edit to the target. A sparse delivery profile must include both paths. The [early checkout workflow](https://github.com/ArtAndrew/TreeHarbor/actions/workflows/early-checkout.yml) exercises the two-file example separately from the timed one-file benchmark and saves its Git export results in `early-input-result.json`.
+
+The private controller journal for the one-file command retains its original unversioned fields. Using `--input` writes `version: 2` and an `input` object with `path`, Git `mode` (100644 or 100755 as a string) and hex `preimage_sha256`. A retry must use the same input selection and scoped task state. Continue a two-file pair with a controller that understands version 2.
 
 If an incorrect profile blocks baseline reads, close the external run recorded in `intent.json` with `api-run-close` and use a new task pair with the correct profile. The retained operation keys bind the original profile. [External context lifecycle](../../docs/external-api-runs.md).
 

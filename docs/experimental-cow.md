@@ -163,6 +163,25 @@ of an existing registration. Use a fresh node and source volume for more
 images, then capture and drain the old node before retiring its volume. Source
 images and reservations are retained even after workspace cleanup.
 
+### Reusing file contents between revisions (experimental)
+
+Set `TREEHARBOR_EXPERIMENTAL_COW_REVISION_SEED=1` in the trusted node
+process for a file-only, multi-image preparation. The node saves a disposable
+copy of the latest eligible image's file contents on its dedicated source
+volume. While building the next image, it walks the newly pinned source tree
+and copies locally cached regular-file bytes whose native blob hashes match.
+Renames and executable-bit changes use the new tree's paths and modes.
+Symlinks and directories come from the new tree. Every image has its own
+inodes and publication receipt.
+
+The cache accepts up to 16,384 manifest entries and 48 MiB of file contents.
+Allow space for the old and new copies together while the cache is refreshed.
+A missing, corrupt or differently scoped seed falls back to the ordinary
+source reads. Its creation adds disk I/O to the first image. Measure the full
+two-revision run with the switch off and on. Compare `source_objects`,
+`local_bytes_copied`, `treeharbor_revision_seed_allocated_bytes` and the time
+through the last workspace's first read. The feature is disabled by default.
+
 ### Local record versions
 
 The source volume claim and the node's copy use compact UTF-8 JSON with no

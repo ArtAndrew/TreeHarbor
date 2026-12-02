@@ -16,6 +16,94 @@ and retain independent backups.
 Start with the [PR Preview setup path](../../docs/connected-pr-preview.md) for the
 minimal App permissions, separate local roles and database preparation.
 
+## Run a pilot from one GitHub commit
+
+Use this path on a provisioned host with the packaged `pilot.py`. It takes a full
+Git commit and two task commands, then returns two draft PR numbers. Older
+packages and operators with prepared workspaces can use the [manual steps](#configure-one-immutable-task-pair).
+
+**Once per host**, install the [signed Linux package](../../docs/try-treeharbor.md#1-install-a-signed-linux-package),
+start the [service](../../docs/local-service.md), bind the [repository-scoped App](../../docs/github-connection.md),
+and register the [source profile](../../docs/source-profile-v1.md), two independent
+[volume slots](../../docs/local-node.md) and the [runtime image](../../docs/managed-runs.md).
+Use a full source profile for `git-compatible` workspaces. The six scoped
+credentials and minimum App permissions are listed [below](#prepare-the-operator-environment).
+
+**For the first pair**, choose a durable directory outside all node roots. Set
+`TH_EXAMPLE` to the example directory in the verified release. Save a private
+settings file and keep it for retries.
+
+```sh
+umask 077
+install -d -m 700 "$TH_OPERATOR_DIR"
+install -m 600 "$TH_EXAMPLE/pilot-settings.example.json" "$TH_OPERATOR_DIR/first-settings.json"
+```
+
+Fill in [the settings](pilot-settings.example.json) with your repository IDs,
+credential **paths**, installed executable and its verified SHA-256. Under each
+agent set `agent` to the runner's name and `task` to your task identifier. Set
+`argv` to the executable and arguments in the registered image. Select the
+output files and draft title. The example starts `/agent A` and `/agent B` to
+change the memory budget and worker count in the same file.
+
+For a real migration, one approved image might run
+`["/opt/team/migrate", "convert-config"]` for task `config-migration` and
+`["/opt/team/migrate", "update-tests"]` for `config-tests`. Select the actual
+paths each job changes. The supervised image runs offline with no GitHub or model
+credentials. If your agent calls a hosted model, use [remote task assignment](../../docs/remote-tasks-v1.md)
+for the external controller. The packaged example exercises two scripted workers.
+
+```sh
+# In this example TH_GITHUB_REPO is owner/repository and the PR base is main.
+TH_COMMIT=$(gh api "repos/$TH_GITHUB_REPO/commits/main" --jq .sha)
+python3 "$TH_EXAMPLE/pilot.py" preflight --settings "$TH_OPERATOR_DIR/first-settings.json" \
+  --pair-dir "$TH_OPERATOR_DIR/first" --commit "$TH_COMMIT"
+python3 "$TH_EXAMPLE/pilot.py" run-to-pr --settings "$TH_OPERATOR_DIR/first-settings.json" \
+  --pair-dir "$TH_OPERATOR_DIR/first" --commit "$TH_COMMIT"
+```
+
+Preflight checks the pinned binary, Linux/cgroup v2, the local Docker Engine's
+registered `runsc`, service diagnostics, the source profile and repository
+scope for the owner and both agents. To check source compatibility before contacting GitHub, add
+`--bundle /absolute/path/to/source.bundle` to **preflight**. Use a complete bundle
+with the selected commit and its history. For example, create one with
+`git -C /path/to/checkout bundle create /private/source.bundle refs/heads/main`.
+The importer rejects Git submodules and recognized LFS pointers anywhere in
+the selected history. The pilot allows up to 100,000 objects and 1 GiB for
+each import. [Source format and limits](../../docs/git-import.md).
+
+`run-to-pr` checks the host, requests an exact import through the existing App,
+prepares two writable workspaces, runs the named tasks and publishes their saved
+changes. Each result includes `agents.A.published_pull.number` or
+`agents.B.published_pull.number` and its ChangeSet ID. Review both diffs in your
+repository with `gh pr view NUMBER --repo "$TH_GITHUB_REPO" --web`. GitHub
+runs your checks and handles merge decisions. Runtime image
+execution and the App's upstream permissions are exercised during this command.
+
+If interrupted, repeat **the same command** with the same settings, commit and
+directory. The original SHA is saved as `git_commit` in `first/pilot.json`.
+After a lost response the publisher reconciles the original request.
+An ambiguous outcome can require [operator recovery](#failure-cleanup-and-leaving-treeharbor).
+Keep the directory private: it contains source, receipts and the journal. Export
+both changes and [drain the workspaces](../../docs/try-treeharbor.md#4-verify-the-exit-path-and-clean-up)
+when the PRs are ready.
+
+**For the second pair**, wait for cleanup to report both workspaces deleted so
+their slots can be reused. Copy the first settings to a second private file,
+choose two tasks and the new GitHub commit, then use a fresh pair directory.
+Keep the first settings and journal intact.
+
+```sh
+install -m 600 "$TH_OPERATOR_DIR/first-settings.json" "$TH_OPERATOR_DIR/second-settings.json"
+# Edit task names, argv, selection and PR text in second-settings.json.
+python3 "$TH_EXAMPLE/pilot.py" run-to-pr --settings "$TH_OPERATOR_DIR/second-settings.json" \
+  --pair-dir "$TH_OPERATOR_DIR/second" --commit "$TH_NEXT_COMMIT"
+```
+
+Record time from the first command to an observed draft PR, plus the time spent
+provisioning the host. On the second pair record whether you could reuse the
+host and open another PR without assistance.
+
 ## Prepare the operator environment
 
 Use one trusted Linux operator/bridge host with Python 3.11+, PostgreSQL, Git,

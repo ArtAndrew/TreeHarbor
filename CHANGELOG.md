@@ -1,13 +1,14 @@
 # Changelog
 
-## 0.1.40-alpha.1 — reduce cold source import time
+## 0.1.40-alpha.1 — start and resume parallel agent tasks from a Git commit
 
-- An [experimental controller example](examples/early-checkout/README.md)
-  lets two single-file jobs start from a pinned local Git commit while its
-  history imports. Each becomes a separate ChangeSet after the base is verified.
+- On a configured Connected host, the [pilot command](examples/connected-pr/README.md#run-a-pilot-from-one-github-commit) takes a Git commit and two named tasks, prepares their workspaces and resumes publication from the saved pair directory. Preflight checks runtime and repository readiness before starting jobs.
+- The [early checkout controller](examples/early-checkout/README.md) lets two jobs edit a known file while history imports. Jobs can share an additional pinned, read-only input. Retrying interrupted preparation preserves the original identities and edits.
+- File-only COW nodes can [opt in to verified blob reuse when the base changes](docs/experimental-cow.md). This cache consumes additional disk and is disabled by default.
+- In Standalone, a candidate or rebase whose starting and current snapshots match now shares their file listing.
 - The local importer and GitHub bridge can send up to 128 small blobs in one
   request when the service advertises support. The local object store overlaps
-  durable file writes within each batch. Existing clients, journals and stored
+  durable file writes within each batch. The importer reads bounded groups of frames per blocking worker. Existing clients, journals and stored
   objects work with the same API. [Source upload protocol](docs/source-blob-batches.md).
 - Packed Git conversion keeps the verified data file open when publishing the
   pack. Both import guides use the packed layout for new installations.

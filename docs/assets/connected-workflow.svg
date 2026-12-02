@@ -1,42 +1,54 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="760" height="184" viewBox="0 0 760 184" role="img" aria-labelledby="title desc">
-  <title id="title">TreeHarbor Connected workflow</title>
-  <desc id="desc">Two coding agents start from one pinned commit. Each agent has its own workspace, saved change, and GitHub draft pull request.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="228" viewBox="0 0 800 228" role="img" aria-labelledby="title desc">
+  <title id="title">Two tasks on one file, two retained changes</title>
+  <desc id="desc">Commit a91d290 starts a memory task and a worker-count task. Each edits src/lib.rs. TreeHarbor saves both changes and publishes GitHub draft pull requests 4 and 5. Both changes can be exported after cleanup.</desc>
+  <defs>
+    <marker id="end" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M1 1 7 4 1 7" fill="none" stroke="#556e78" stroke-width="1.35"/>
+    </marker>
+  </defs>
   <style>
-    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; text-anchor: middle; }
-    .heading { font-size: 21px; font-weight: 600; fill: #4d6271; }
-    .label { font-size: 23px; font-weight: 600; fill: #182d3b; }
-    .card { fill: #fff; stroke: #cbd8df; stroke-width: 1.5; }
-    .change { fill: #eaf3ef; stroke: #a7c4b8; stroke-width: 1.5; }
-    .edge { fill: none; stroke: #2c6f5e; stroke-width: 2.25; }
+    text { font-family: system-ui, sans-serif; fill: #192d35 }
+    .head { font-size: 15px; font-weight: 600; fill: #455b65 }
+    .name { font-size: 17px; font-weight: 650 }
+    .sub { font-size: 14px; fill: #405861 }
+    .code { font-family: ui-monospace, monospace; font-size: 14px }
+    .flow { fill: none; stroke: #556e78; stroke-width: 2; marker-end: url(#end) }
+    .task { fill: #fff; stroke: #b8cbd1 }
+    .saved { fill: #e3f4ec; stroke: #89b9a4 }
+    .pr { fill: #edf1fc; stroke: #b3c2de }
   </style>
-  <rect width="760" height="184" rx="14" fill="#f6f8fa"/>
-  <text x="297" y="33" class="heading">Workspaces</text>
-  <text x="478" y="33" class="heading">Saved changes</text>
-  <text x="659" y="33" class="heading">GitHub PRs</text>
-
-  <rect x="22" y="75" width="144" height="72" rx="10" class="card"/>
-  <text x="94" y="104" class="label">Pinned</text>
-  <text x="94" y="130" class="label">commit</text>
-  <path d="M166 111 H189 M214 78 H189 V144 H214" class="edge"/>
-
-  <rect x="223" y="53" width="148" height="50" rx="10" class="card"/>
-  <rect x="223" y="119" width="148" height="50" rx="10" class="card"/>
-  <text x="297" y="86" class="label">Agent A</text>
-  <text x="297" y="152" class="label">Agent B</text>
-  <path d="M371 78 H395 M371 144 H395" class="edge"/>
-
-  <rect x="404" y="53" width="148" height="50" rx="10" class="change"/>
-  <rect x="404" y="119" width="148" height="50" rx="10" class="change"/>
-  <text x="478" y="86" class="label">Change A</text>
-  <text x="478" y="152" class="label">Change B</text>
-  <path d="M552 78 H576 M552 144 H576" class="edge"/>
-
-  <path d="M212 73l8 5-8 5z M212 139l8 5-8 5z
-           M393 73l8 5-8 5z M393 139l8 5-8 5z
-           M574 73l8 5-8 5z M574 139l8 5-8 5z" fill="#2c6f5e"/>
-
-  <rect x="585" y="53" width="148" height="50" rx="10" class="card"/>
-  <rect x="585" y="119" width="148" height="50" rx="10" class="card"/>
-  <text x="659" y="86" class="label">Draft PR A</text>
-  <text x="659" y="152" class="label">Draft PR B</text>
+  <rect x="1" y="1" width="798" height="226" rx="13" fill="#f8fafb" stroke="#d3dfe3"/>
+  <g text-anchor="middle">
+    <text x="79" y="34" class="head">Starting commit</text>
+    <text x="261" y="34" class="head">Private workspaces</text>
+    <text x="477" y="34" class="head">Retained submissions</text>
+    <text x="684" y="34" class="head">GitHub review</text>
+  </g>
+  <rect x="17" y="87" width="125" height="64" rx="8" class="task"/>
+  <text x="79" y="114" text-anchor="middle" class="name">Git commit</text>
+  <text x="79" y="136" text-anchor="middle" class="code">a91d290</text>
+  <path d="M142 119 H158 V79 H171 M142 119 H158 V160 H171" fill="none" stroke="#556e78" stroke-width="2"/>
+  <path class="flow" d="M166 79h15"/>
+  <path class="flow" d="M166 160h15"/>
+  <rect x="184" y="50" width="154" height="58" rx="8" class="task"/>
+  <rect x="184" y="131" width="154" height="58" rx="8" class="task"/>
+  <g text-anchor="middle">
+    <text x="261" y="75" class="name">Memory task</text><text x="261" y="96" class="code">src/lib.rs</text>
+    <text x="261" y="156" class="name">Worker count</text><text x="261" y="177" class="code">src/lib.rs</text>
+  </g>
+  <path class="flow" d="M338 79h52"/><path class="flow" d="M338 160h52"/>
+  <rect x="394" y="50" width="166" height="58" rx="8" class="saved"/>
+  <rect x="394" y="131" width="166" height="58" rx="8" class="saved"/>
+  <g text-anchor="middle">
+    <text x="477" y="75" class="name">Change A</text><text x="477" y="96" class="sub">base + run A</text>
+    <text x="477" y="156" class="name">Change B</text><text x="477" y="177" class="sub">base + run B</text>
+  </g>
+  <path class="flow" d="M560 79h44"/><path class="flow" d="M560 160h44"/>
+  <rect x="608" y="50" width="153" height="58" rx="8" class="pr"/>
+  <rect x="608" y="131" width="153" height="58" rx="8" class="pr"/>
+  <g text-anchor="middle">
+    <text x="684" y="85" class="name">Draft PR #4</text>
+    <text x="684" y="166" class="name">Draft PR #5</text>
+    <text x="476" y="213" class="sub">Both changes export to Git after workspace cleanup.</text>
+  </g>
 </svg>

@@ -14,7 +14,7 @@ infrastructure.
 | Understand the result before installing | [Recorded two-agent trial](demo.md) | A browser; no credentials or installation |
 | Try the two-agent workflow on GitHub | [Run the hosted Standalone example](../README.md#try-it-on-github-actions) | A GitHub fork with Actions enabled |
 | Inspect retained changes on your laptop | [Download a sample Git history](../examples/standalone/README.md#inspect-a-sample-without-running-treeharbor) | Git and curl |
-| Run two tasks and get real draft PRs | Steps below | Linux x86-64/ARM64, GitHub CLI, Git, Python 3.11+, PostgreSQL, GitHub App, Docker/cgroup v2 and gVisor |
+| Run two tasks and get real draft PRs | [Provision a Linux host](#2-prepare-one-disposable-connected-repository), then [run a pair](../examples/connected-pr/README.md#run-a-pilot-from-one-github-commit) | Linux x86-64/ARM64, GitHub CLI, Git, Python 3.11+, PostgreSQL, GitHub App, Docker/cgroup v2 and gVisor |
 | Keep your existing agent runtime | [Remote task assignment](remote-tasks-v1.md) | Prepared TreeHarbor service and pinned source; your controller supplies execution/isolation |
 | Run two agents in Standalone | [Packaged overlap example](../examples/standalone/README.md) | Signed Linux package, Docker/gVisor, static BusyBox and a local PostgreSQL image |
 | Connect an MCP host | [Experimental MCP stdio adapter](mcp.md) | Prepared local service, scoped agent credential and stdio-capable host; no managed launch or GitHub publishing tool |
@@ -100,19 +100,25 @@ Follow the [service setup](connected-pr-preview.md#3-prepare-the-service-storage
 and [App setup](connected-pr-preview.md#4-use-pr-permissions-not-queue-permissions)
 with `TH_BIN` from step 1. The guides cover database migration, diagnostics, the
 Connected repository and separate owner, agent, node and bridge credentials.
-For 0.1.33 and later, [create a private pair directory](../examples/connected-pr/README.md#configure-one-immutable-task-pair)
-before the import. Save the successful `github import` output as
-`receipts/import.json` in that directory.
-Scope the App to the chosen test repository and use Contents-write, Pull
-requests-write and Metadata-read. Then [bind the App](github-connection.md#retain-a-connection-in-a-running-treeharbor-server)
-and [import the exact commit](github-import.md).
-
-**Checkpoint:** `doctor` passes its documented local checks; the App is bound to
-the chosen repository and one exact full Git commit has been imported. Save the
-returned native revision and snapshot. A successful doctor does not certify the
-runtime or GitHub connection.
+Scope the App to your test repository with Contents-write, Pull requests-write and
+Metadata-read. [Bind the App](github-connection.md#retain-a-connection-in-a-running-treeharbor-server)
+and provision the two runtime slots and approved image. Run `doctor` as described
+in the service setup.
 
 ## 3. Run the supplied two-task example
+
+If your verified package contains `examples/connected-pr/pilot.py`, follow
+[Run a pilot from one GitHub commit](../examples/connected-pr/README.md#run-a-pilot-from-one-github-commit).
+Supply a full GitHub commit and two approved task commands. Preflight checks
+the host and repository access. The next command imports the commit, prepares
+workspaces, runs both tasks and returns the two observed draft PR numbers.
+Afterward, continue with [export and cleanup](#4-verify-the-exit-path-and-clean-up).
+
+### Manual path for earlier packages or prepared workspaces
+
+For 0.1.33 and later, [create a private pair directory](../examples/connected-pr/README.md#configure-one-immutable-task-pair)
+before the [exact GitHub import](github-import.md). Save the successful import
+output as `receipts/import.json`. Keep its native revision and snapshot.
 
 Follow [the prepared-agent example](../examples/connected-pr/README.md). Register
 the two bounded placements and the approved runtime image. With CLI 0.1.34 or later,
