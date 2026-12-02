@@ -271,6 +271,17 @@ def submit(args, intent):
 
     expect(cli("repository-info"), tenant=intent["tenant"], repository=intent["repository"],
            authority="connected", epoch=intent["epoch"])
+    registered = cli("profile-get", "--profile-digest", args.profile_digest)
+    expect(registered, profile_digest=args.profile_digest)
+    profile = registered["profile"]
+    if profile != {"kind": "full"}:
+        # The controller only projects root files. Their sparse selectors must
+        # therefore be exact. A repository reader can fetch paths outside them.
+        required = {intent["path"].encode().hex()}
+        if context:
+            required.add(context["path"].encode().hex())
+        require(profile.get("kind") == "sparse" and isinstance(profile.get("paths_hex"), list)
+                and required.issubset(profile["paths_hex"]), "delivery profile omits a task file")
     changes = []
     for label in LABELS:
         ids = intent["tasks"][label]

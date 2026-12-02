@@ -308,11 +308,10 @@ def verify_readonly_input(binary, dsn, container, root):
             submit = ('submit', '--treeharbor', binary, '--socket', s.socket, '--credential-file', agent,
                       '--import-state', journal, '--pack', pack)
             rejected = controller(omitted, *submit, '--profile-digest', denied, check=False)
-            assert rejected.returncode != 0 and not (omitted / 'a-operations.json').exists()
+            assert rejected.returncode != 0 and b'delivery profile omits a task file' in rejected.stderr
+            assert not (omitted / 'a-operations.json').exists()
             assert run('docker', 'exec', container, 'psql', '-XAtq', '-U', 'treeharbor_test', '-d', 'treeharbor_input',
-                       '-c', 'SELECT count(*) FROM th_changesets').stdout.strip() == b'0'
-            ids = json.loads((omitted / 'intent.json').read_bytes())['tasks']['a']
-            s.client(agent, 'api-run-close', '--key', uid(), *FENCE, '--run', ids['run'], '--generation', '1')
+                       '-c', 'SELECT (SELECT count(*) FROM th_changesets) + (SELECT count(*) FROM th_agent_runs)').stdout.strip() == b'0'
             saved = json.loads(controller(state, *submit, '--profile-digest', allowed).stdout)
             replay = json.loads(controller(state, *submit, '--profile-digest', allowed).stdout)
             assert saved == replay and len({v['changeset'] for v in saved['changes']}) == 2
