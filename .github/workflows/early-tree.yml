@@ -38,6 +38,10 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Check full-tree preparation, capture and interruption regressions
+        run: |
+          python3 -IB scripts/test-early-tree-workspace.py
+          python3 -IB scripts/test-early-prepare.py
       - name: Install verified Linux packages
         env:
           GH_TOKEN: ${{ github.token }}
@@ -71,6 +75,7 @@ jobs:
           sudo chown "$(id -u):$(id -g)" "$root"
           chmod 700 "$root"
           docker exec "$PG_CONTAINER" createdb -U treeharbor_test previous
+          docker exec "$PG_CONTAINER" createdb -U treeharbor_test uninterrupted
           python3 -IB scripts/ci/early-tree-proof.py --root "$root" --examples "$TH_EXAMPLES" \
             --binary "$RUNNER_TEMP/candidate/bin/treeharbor" --previous-binary "$RUNNER_TEMP/previous/bin/treeharbor" \
             --pg-container "$PG_CONTAINER" --source "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/full-tree.json"
@@ -86,6 +91,7 @@ jobs:
           jq -r '"Two tasks edited `\(.path)` at `\(.pinned_git)` (\(.fixture_commits) commits, \(.fixture_files) files).",
             "", "| Full-tree path | Both edits (s) | Both changes retained (s) |",
             "| --- | ---: | ---: |",
+            "| TreeHarbor, clean import | \(.early_clean.write_s | [.[]] | max) | \(.early_clean.both_changesets_saved_s) |",
             "| TreeHarbor + interrupted import | \(.early_full_tree.write_s | [.[]] | max) | \(.early_full_tree.both_changesets_saved_s) |",
             "| Git worktrees before | \(.git_before.write_s | [.[]] | max) | \(.git_before.both_commits_saved_s) |",
             "| Git worktrees after | \(.git_after.write_s | [.[]] | max) | \(.git_after.both_commits_saved_s) |",
