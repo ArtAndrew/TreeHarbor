@@ -52,7 +52,7 @@ Two workers read `Cargo.toml` and edit `crates/service/src/main.rs` in TreeHarbo
 | Both edits captured on the controller's disk | 0.590 s | — |
 | Both native ChangeSets or Git branch commits recorded | 76.602 s | 0.219–0.250 s |
 
-Git won both time comparisons on this repository. TreeHarbor kept two independent run-linked changes after the workspaces were deleted and the importer was killed. In that separate recovery run both native ChangeSets were recorded by **74.508 s**. Both exports had the pinned Git parent and the expected edit. Source was local on one ARM64 runner; the native stores started empty. [Run, raw samples and reproduction](docs/benchmarks/full-tree-changesets-arm64-20261202.md).
+Git won both time comparisons on this repository. The native import still took about 76 s in both versions. TreeHarbor kept two independent run-linked changes after the workspaces were deleted and the importer was killed. In that separate recovery run both native ChangeSets were recorded by **74.508 s**. Both exports had the pinned Git parent and the expected edit. Source was local on one ARM64 runner; the native stores started empty. [Run, raw samples and reproduction](docs/benchmarks/full-tree-changesets-arm64-20261202.md).
 
 A different workload favors reuse: on an already prepared 8,195-file revision, four file-only TreeHarbor workspaces reached their first reads in **0.20–0.21 s** versus **0.34 s** for Git worktrees. Git won the full 13-batch sequence including setup and a revision change. [Earlier benchmark](docs/benchmarks/revision-cache-arm64-20261202.md)
 

@@ -10,6 +10,10 @@ Two independent workers read `Cargo.toml` and edit `crates/service/src/main.rs` 
 
 The signed 0.1.40 binary admitted a fresh full base after **76.226 s** on the same machine. That is a lower bound on the previous full-tree time to first edit; that leg measured the admission receipt. Its root-file example could already start early on a narrower task. The new path moves full-tree edits ahead of admission and leaves history conversion and storage on the path to a native ChangeSet.
 
+## Where the minute goes
+
+The 0.1.40 full path converted the Git bundle into a native pack by **4.36 s** and received its admission receipt at **76.23 s**. The clean early path completed the pack at **4.53 s**, received the same native base at **76.11 s**, and received both ChangeSets by **76.60 s**. The importer still took about 72 seconds after pack conversion. Early materialization moves that wait past the first edits.
+
 ## What survived the crash
 
 On a second fresh store, both edits finished at 0.235 s and were captured at 0.568 s. The test killed the importer with `SIGKILL` after 26 upload items were complete, with zero published bases. The controller unmounted and deleted both views and their layers. After a service restart the upload resumed from the original journal. The service recorded two ChangeSets by 74.508 s. Replaying submission left one base, two runs, two ChangeSets and two versions in the database.
