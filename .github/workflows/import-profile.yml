@@ -1,0 +1,66 @@
+name: Profile signed 0.1.41 source admission
+
+on:
+  push:
+    branches:
+      - 'bench/import-profile-*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  attestations: read
+
+jobs:
+  profile:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install the signed ARM64 package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/install-verified-alpha.sh v0.1.41-alpha.1 "$RUNNER_TEMP/package"
+      - name: Measure source requests, SQL and storage syncs
+        run: |
+          set -euo pipefail
+          umask 077
+          if ! command -v strace >/dev/null; then
+            sudo apt-get -qq update
+            sudo apt-get -qy install strace
+          fi
+          root=$(mktemp -d /tmp/th-prof.XXXXXXXX)
+          truncate -s 5G "$RUNNER_TEMP/th-prof.ext4"
+          mkfs.ext4 -q "$RUNNER_TEMP/th-prof.ext4"
+          sudo mount -o loop,nosuid,nodev "$RUNNER_TEMP/th-prof.ext4" "$root"
+          trap 'docker rm -f th-prof-pg >/dev/null 2>&1 || :; sudo umount "$root"' EXIT
+          sudo chown "$(id -u):$(id -g)" "$root"
+          chmod 700 "$root"
+          docker run -d --name th-prof-pg -e POSTGRES_USER=treeharbor_test \
+            -e POSTGRES_HOST_AUTH_METHOD=trust -v /var/run/th-early-ci-pg:/var/run/postgresql \
+            postgres:18.6 -c shared_preload_libraries=pg_stat_statements \
+            -c pg_stat_statements.track_planning=on >/dev/null
+          for i in {1..60}; do
+            if docker exec th-prof-pg pg_isready -h 127.0.0.1 -U treeharbor_test -d postgres; then break; fi
+            sleep 1
+          done
+          docker exec th-prof-pg psql -X -v ON_ERROR_STOP=1 -U treeharbor_test -d postgres -c 'CREATE EXTENSION pg_stat_statements'
+          for db in direct_import traced_import; do docker exec th-prof-pg createdb -U treeharbor_test "$db"; done
+          python3 -IB scripts/ci/import-profile.py --source "$GITHUB_WORKSPACE" \
+            --root "$root" --pg-container th-prof-pg --binary "$RUNNER_TEMP/package/bin/treeharbor" \
+            --output "$RUNNER_TEMP/import-profile.json"
+      - name: Retain the package identity and aggregate timings
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-source-admission-profile
+          path: ${{ runner.temp }}/import-profile.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Summarize the profiled request classes
+        run: |
+          jq -r '"Direct import: \(.direct.client_wall_s) s. Instrumented import: \(.instrumented.client_wall_s) s.",
+            "", "| Request class and HTTP status | Requests | Seconds (sum) |", "| --- | ---: | ---: |",
+            (.instrumented.http | to_entries | sort_by(-.value.seconds)[] |
+            "| \(.key) | \(.value.requests) | \(.value.seconds) |")' "$RUNNER_TEMP/import-profile.json" >> "$GITHUB_STEP_SUMMARY"
