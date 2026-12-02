@@ -597,7 +597,6 @@ impl Metadata {
             return Err(Error::ReceiptMismatch);
         }
         if let Some(refs) = external {
-            membership(&tx, s, upload, refs).await?;
             let items = tx.query(
                 "SELECT digest,generation,hold_token FROM th_source_upload_items WHERE tenant=$1 AND repository=$2 AND upload=$3 AND digest=ANY($4::bytea[]) ORDER BY digest",
                 &[&s.tenant, &s.repository, &upload, &digests],
@@ -615,6 +614,9 @@ impl Metadata {
             }
             let leases: Vec<_> = tickets.iter().map(|ticket| &ticket.lease).collect();
             publish_batch_in(&tx, &leases, receipts).await?;
+            // Catalogue publication locks every referenced digest until commit.
+            // Check upload membership against these same physical generations.
+            membership(&tx, s, upload, refs).await?;
         } else {
             for (ticket, receipt) in tickets.iter().zip(receipts) {
                 let digest = ticket.lease.key().id().as_bytes().to_vec();
@@ -626,6 +628,7 @@ impl Metadata {
                 }
                 membership(&tx, s, upload, receipt.references()).await?;
                 publish_in(&tx, &ticket.lease, receipt).await?;
+                membership(&tx, s, upload, receipt.references()).await?;
             }
         }
         tx.execute("UPDATE th_source_upload_items SET complete=true WHERE tenant=$1 AND repository=$2 AND upload=$3 AND digest=ANY($4::bytea[])", &[&s.tenant,&s.repository,&upload,&digests]).await?;

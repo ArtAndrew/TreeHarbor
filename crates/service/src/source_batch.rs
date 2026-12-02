@@ -127,4 +127,17 @@ mod tests {
         duplicate.extend_from_slice(&golden[HEADER_BYTES..]);
         assert!(decode(&duplicate, false).is_none());
     }
+
+    #[test]
+    fn graph_envelope_has_a_distinct_versioned_magic_and_exact_length() {
+        let golden = b"THSF\x01\x00\x01\x00\x00\x00\x16treeharbor\0\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00";
+        let blob = Object::Blob(Vec::new());
+        let frames = [(blob.id().unwrap(), blob.encode().unwrap())];
+        assert_eq!(encode(&frames, true).unwrap(), golden);
+        assert_eq!(decode(golden, true).unwrap()[0].id(), frames[0].0);
+        assert!(decode(golden, false).is_none());
+        assert!(decode(&encode(&frames, false).unwrap(), true).is_none());
+        assert!(decode(&golden[..golden.len() - 1], true).is_none());
+        assert!(decode(&[golden.as_slice(), &[0]].concat(), true).is_none());
+    }
 }

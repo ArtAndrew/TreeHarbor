@@ -154,3 +154,101 @@ fn batch_hints_are_bounded_and_cannot_override_a_bad_receipt() {
         Ok(BatchReceipt::Rejected)
     ));
 }
+
+#[tokio::test]
+async fn unavailable_graph_route_replays_only_unacknowledged_frames_in_order() {
+    use bytes::Bytes;
+    use http_body_util::{BodyExt, Full};
+    use hyper::{Response, body::Incoming, service::service_fn};
+    use std::{convert::Infallible, fs, os::unix::fs::PermissionsExt};
+    use treeharbor_core::{Directory, Entry, EntryMode, EntryRef, Name};
+    use treeharbor_metadata::{Scope, access::SecretToken};
+    use treeharbor_storage::{LocalStore, TenantId};
+
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = dir.path().join("service.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+    let store = Arc::new(LocalStore::open(dir.path(), &TenantId::new("demo").unwrap()).unwrap());
+    let n = source_batch::MAX_OBJECTS;
+    let mut ids: Vec<_> = (0..=n)
+        .map(|index| {
+            store
+                .put(&Object::Blob(index.to_be_bytes().to_vec()))
+                .unwrap()
+        })
+        .collect();
+    let directory = Directory::new(vec![Entry {
+        name: Name::new(b"file".to_vec()).unwrap(),
+        value: EntryRef {
+            mode: EntryMode::File,
+            target: ids[n],
+        },
+    }])
+    .unwrap();
+    ids.push(store.put(&Object::Directory(directory)).unwrap());
+    let credential = Credential {
+        scope: Scope::new("demo", Uuid::new_v4()).unwrap(),
+        token: SecretToken::parse(&format!("thv1_{}", "12".repeat(32))).unwrap(),
+    };
+    let sender = UploadFrames {
+        socket: &socket,
+        credential: &credential,
+        timeout: Duration::from_secs(5),
+        upload: Uuid::new_v4(),
+        purpose: Purpose::Human,
+    };
+    let peer = async {
+        for request_index in 0..4 {
+            let (stream, _) = listener.accept().await.unwrap();
+            let expected = &ids;
+            let service = service_fn(|request: hyper::Request<Incoming>| async move {
+                let path = request.uri().path().to_owned();
+                let body = request.into_body().collect().await.unwrap().to_bytes();
+                let (status, receipt) = match request_index {
+                    0 | 1 => {
+                        assert!(path.ends_with("/frames"));
+                        let objects = source_batch::decode(&body, true).unwrap();
+                        let actual: Vec<_> = objects.iter().map(|object| object.id()).collect();
+                        if request_index == 0 {
+                            assert_eq!(actual, expected[..n]);
+                            let ids: Vec<_> = actual.iter().map(ToString::to_string).collect();
+                            (
+                                StatusCode::OK,
+                                json!({"version":1,"result":{"state":"stored","objects":ids}}),
+                            )
+                        } else {
+                            assert_eq!(actual, expected[n..]);
+                            (StatusCode::NOT_FOUND, json!({"error":{"code":"not_found"}}))
+                        }
+                    }
+                    _ => {
+                        let id = expected[n + request_index - 2];
+                        assert!(path.ends_with(&format!("/objects/{id}")));
+                        assert_eq!(ObjectId::hash_frame(&body), id);
+                        (
+                            StatusCode::OK,
+                            json!({"version":1,"result":{"state":"stored","object":id.to_string()}}),
+                        )
+                    }
+                };
+                let mut reply = Response::new(Full::new(Bytes::from(receipt.to_string())));
+                *reply.status_mut() = status;
+                Ok::<_, Infallible>(reply)
+            });
+            hyper::server::conn::http1::Builder::new()
+                .keep_alive(false)
+                .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
+                .await
+                .unwrap();
+        }
+    };
+    let retained = BTreeSet::new();
+    let (_, reply) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(peer, sender.send_graph(ids.clone(), store, &retained))
+    })
+    .await
+    .unwrap();
+    assert!(reply.unwrap().is_none());
+}

@@ -274,3 +274,88 @@ async fn mixed_frames_cannot_publish_against_a_replaced_child_generation() {
     assert_eq!((counts.get::<_, i64>(0), counts.get::<_, i64>(1)), (0, 1));
     cleanup(&schema).await;
 }
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL; runs in database CI"]
+async fn mixed_frames_recheck_external_generation_after_waiting_for_catalog_lock() {
+    use std::time::Duration;
+
+    let (schema, scope, mut db) = setup().await;
+    let (_, auth) = actor(&mut db, &scope, "human").await;
+    let (_dir, store) = store(&scope);
+    let graph = graph();
+    let frames = prepare(&graph[..2]);
+    let upload = start(&mut db, &auth).await;
+    put(&mut db, &auth, upload, &store, &graph[0]).await;
+    let tickets = db
+        .reserve_source_frame_batch(&auth, upload, &store, &frames[1..])
+        .await
+        .unwrap();
+    let receipts = store
+        .put_batch(&[(tickets[0].generation(), &frames[1])])
+        .unwrap();
+    let child = frames[0].id().as_bytes().to_vec();
+    let mut blocker = connection(&schema).await;
+    let gate = blocker.transaction().await.unwrap();
+    let generation: i64 = gate
+        .query_one(
+            "SELECT generation FROM th_objects WHERE tenant=$1 AND digest=$2 FOR UPDATE",
+            &[&scope.tenant(), &child],
+        )
+        .await
+        .unwrap()
+        .get(0);
+
+    let client = connection(&schema).await;
+    let pid: i32 = client
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let mut publisher = Metadata::new(client).await.unwrap();
+    let task = tokio::spawn(async move {
+        publisher
+            .publish_source_frame_batch(&auth, &tickets, &receipts)
+            .await
+    });
+    let reader = connection(&schema).await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let blocked: bool = reader
+                .query_one("SELECT cardinality(pg_blocking_pids($1)) > 0", &[&pid])
+                .await
+                .unwrap()
+                .get(0);
+            if blocked {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("publisher must wait for the child's catalogue row");
+
+    // Install a replacement generation while the publisher is waiting. The
+    // old upload still owns only the old generation, even for identical bytes.
+    store.put(generation + 1, &frames[0]).unwrap();
+    gate.execute(
+        "DELETE FROM th_object_holds WHERE tenant=$1 AND digest=$2",
+        &[&scope.tenant(), &child],
+    )
+    .await
+    .unwrap();
+    gate.execute(
+        "UPDATE th_objects SET generation=generation+1 WHERE tenant=$1 AND digest=$2",
+        &[&scope.tenant(), &child],
+    )
+    .await
+    .unwrap();
+    gate.commit().await.unwrap();
+    assert!(matches!(task.await.unwrap(), Err(Error::UploadMembership)));
+    let counts = reader.query_one(
+        "SELECT (SELECT count(*) FROM th_object_edges), (SELECT count(*) FROM th_source_upload_items WHERE upload=$1 AND complete)",
+        &[&upload],
+    ).await.unwrap();
+    assert_eq!((counts.get::<_, i64>(0), counts.get::<_, i64>(1)), (0, 1));
+    cleanup(&schema).await;
+}
