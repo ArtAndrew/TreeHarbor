@@ -29,9 +29,12 @@ def classify(line, body):
         assert action in {"source_finish", "source_begin", "source_reuse_base"}, "unexpected control method"
         return action, 0
     assert method == b"PUT" and path.startswith(b"/v1/source/") and b"/uploads/" in path
-    if path.endswith(b"/blobs"):
-        assert body.startswith(b"THSB\x01")
-        return "blob_batch", int.from_bytes(body[5:7], "big")
+    if path.endswith((b"/blobs", b"/frames")):
+        signature = b"THSB" if path.endswith(b"/blobs") else b"THSF"
+        assert body.startswith(signature + b"\x01") and len(body) >= 7
+        count = int.from_bytes(body[5:7], "big")
+        assert 1 <= count <= 128 and len(body) <= 2 << 20
+        return ("blob_batch" if signature == b"THSB" else "frame_batch"), count
     assert b"/objects/" in path and body.startswith(b"treeharbor\x00")
     return KINDS[body[13]], 1
 
@@ -109,7 +112,7 @@ def psql(container, sql):
 
 def sql_stats(container, database):
     # Only public table names and aggregate values leave the host.
-    assert database in ("direct_import", "traced_import")
+    assert database in ("direct_import", "wire_import", "traced_import")
     query = f"""
       SELECT coalesce(json_agg(t), '[]'::json) FROM (
         SELECT substring(upper(ltrim(query)) from '^([A-Z]+)') AS verb,
@@ -122,13 +125,15 @@ def sql_stats(container, database):
     return json.loads(psql(container, query))
 
 
-def import_once(args, mirror, database, instrument):
+def import_once(args, mirror, database):
+    proxy = database in ("wire_import", "traced_import")
+    trace_syncs = database == "traced_import"
     s, owner, _, _, tokens, _ = fixture["service_for"](args.binary, args.root/database, database)
     try:
         conversions = fixture["pack"](mirror, s.root, s.binary, time.monotonic())
         # -D leaves the tested service as the operator's directly supervised process.
         # The detached tracer emits only a syscall summary after that process exits.
-        if instrument:
+        if trace_syncs:
             trace = s.root / "sync-summary"
             wrapper = s.root / "serve-profile"
             cmd = [shutil.which("strace"), "-D", "-f", "-w", "-c", "--seccomp-bpf",
@@ -139,14 +144,14 @@ def import_once(args, mirror, database, instrument):
             s.binary = wrapper
         with s.serving(owner):
             psql(args.pg_container, "SELECT pg_stat_statements_reset()")
-            if instrument:
+            if proxy:
                 receipt, measurements = asyncio.run(measured_import(s, owner, s.root / "probe.sock"))
             else:
                 start = time.monotonic()
                 receipt = json.loads(run(*fixture["import_command"](s, owner), env=s.env, timeout=420).stdout)["result"]
                 measurements = {"client_wall_s": time.monotonic() - start}
             measurements["postgres"] = sql_stats(args.pg_container, database)
-        if instrument:
+        if trace_syncs:
             for _ in range(100):
                 if trace.is_file() and "total" in trace.read_text():
                     break
@@ -170,19 +175,21 @@ def main():
     for key in ("binary", "source", "root", "output"):
         parser.add_argument("--"+key, required=True, type=Path)
     parser.add_argument("--pg-container", required=True)
+    parser.add_argument("--release-tag", required=True)
     args = parser.parse_args()
     os.umask(0o077)
     mirror = args.root / "mirror.git"
     git(args.root, "init", "--bare", "--quiet", "--template=", "-b", "main", mirror)
     git(mirror, "fetch", "--quiet", "--no-tags", args.source, REV + ":refs/heads/main")
     version = run(args.binary, "--version").stdout.decode().strip()
-    assert version == "treeharbor 0.1.41-alpha.1"
-    result = {"package": version, "git_commit": REV, "direct": import_once(args, mirror, "direct_import", False)}
-    print("Completed direct import", result["direct"]["client_wall_s"], flush=True)
-    result["instrumented"] = import_once(args, mirror, "traced_import", True)
-    assert result["direct"]["native_revision"] == result["instrumented"]["native_revision"]
+    assert re.fullmatch(r"v0\.1\.[0-9]+-alpha\.[0-9]+", args.release_tag)
+    assert version == "treeharbor " + args.release_tag[1:]
+    result = {"package": version, "git_commit": REV}
+    for key, database in (("direct", "direct_import"), ("wire", "wire_import"), ("instrumented", "traced_import")):
+        result[key] = import_once(args, mirror, database)
+        print(f"{key} client wall time: {result[key]['client_wall_s']:.3f} s", flush=True)
+    assert result["direct"]["native_revision"] == result["wire"]["native_revision"] == result["instrumented"]["native_revision"]
     args.output.write_text(json.dumps(result, indent=2) + "\n")
-    print("Completed instrumented import", result["instrumented"]["client_wall_s"])
 
 
 if __name__ == "__main__":
