@@ -1,12 +1,19 @@
-name: Profile signed 0.1.41 source admission
+name: Profile signed source admission
 
 on:
   push:
     branches:
       - 'bench/import-profile-*'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Signed package to profile on the pinned TreeHarbor history
+        type: string
+        required: true
+        default: v0.1.41-alpha.1
 
 permissions:
+  actions: read
   contents: read
   attestations: read
 
@@ -14,6 +21,8 @@ jobs:
   profile:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag || 'v0.1.41-alpha.1' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -22,7 +31,7 @@ jobs:
       - name: Install the signed ARM64 package
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/install-verified-alpha.sh v0.1.41-alpha.1 "$RUNNER_TEMP/package"
+        run: bash scripts/ci/install-verified-alpha.sh "$RELEASE_TAG" "$RUNNER_TEMP/package"
       - name: Measure source requests, SQL and storage syncs
         run: |
           set -euo pipefail
@@ -47,10 +56,10 @@ jobs:
             sleep 1
           done
           docker exec th-prof-pg psql -X -v ON_ERROR_STOP=1 -U treeharbor_test -d postgres -c 'CREATE EXTENSION pg_stat_statements'
-          for db in direct_import traced_import; do docker exec th-prof-pg createdb -U treeharbor_test "$db"; done
+          for db in direct_import wire_import traced_import; do docker exec th-prof-pg createdb -U treeharbor_test "$db"; done
           python3 -IB scripts/ci/import-profile.py --source "$GITHUB_WORKSPACE" \
             --root "$root" --pg-container th-prof-pg --binary "$RUNNER_TEMP/package/bin/treeharbor" \
-            --output "$RUNNER_TEMP/import-profile.json"
+            --release-tag "$RELEASE_TAG" --output "$RUNNER_TEMP/import-profile.json"
       - name: Retain the package identity and aggregate timings
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -60,7 +69,7 @@ jobs:
           retention-days: 30
       - name: Summarize the profiled request classes
         run: |
-          jq -r '"Direct import: \(.direct.client_wall_s) s. Instrumented import: \(.instrumented.client_wall_s) s.",
+          jq -r '"Direct import: \(.direct.client_wall_s) s. HTTP-only: \(.wire.client_wall_s) s. HTTP and sync tracing: \(.instrumented.client_wall_s) s.",
             "", "| Request class and HTTP status | Requests | Seconds (sum) |", "| --- | ---: | ---: |",
-            (.instrumented.http | to_entries | sort_by(-.value.seconds)[] |
+            (.wire.http | to_entries | sort_by(-.value.seconds)[] |
             "| \(.key) | \(.value.requests) | \(.value.seconds) |")' "$RUNNER_TEMP/import-profile.json" >> "$GITHUB_STEP_SUMMARY"
