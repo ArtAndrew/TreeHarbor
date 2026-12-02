@@ -1,0 +1,93 @@
+name: Full-tree early edit, import recovery and Git worktrees
+
+on:
+  push:
+    branches:
+      - 'bench/early-tree-*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Signed candidate package including the full-tree example
+        default: v0.1.41-alpha.1
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+  attestations: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: treeharbor_test
+          POSTGRES_DB: treeharbor_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        volumes:
+          - /var/run/th-early-ci-pg:/var/run/postgresql
+        options: >-
+          --health-cmd "pg_isready -U treeharbor_test -d treeharbor_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install verified Linux packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.release_tag || 'v0.1.40-alpha.1' }}
+        run: |
+          set -euo pipefail
+          bash scripts/ci/install-verified-alpha.sh v0.1.40-alpha.1 "$RUNNER_TEMP/previous"
+          if [[ "$CANDIDATE" == v0.1.40-alpha.1 ]]; then
+            ln -s "$RUNNER_TEMP/previous" "$RUNNER_TEMP/candidate"
+            echo "TH_EXAMPLES=$GITHUB_WORKSPACE/examples" >> "$GITHUB_ENV"
+          else
+            bash scripts/ci/install-verified-alpha.sh "$CANDIDATE" "$RUNNER_TEMP/candidate"
+            examples="$RUNNER_TEMP/candidate/lib/treeharbor/${CANDIDATE#v}/examples"
+            for example in early-checkout early-tree; do
+              diff -qr --exclude='__pycache__' "examples/$example" "$examples/$example"
+            done
+            echo "TH_EXAMPLES=$examples" >> "$GITHUB_ENV"
+          fi
+      - name: Start from a local pinned mirror and verify retained changes after SIGKILL
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          umask 077
+          root=$(mktemp -d /tmp/th-full.XXXXXXXX)
+          # Use a known ext4 host filesystem for both treatments. The runner is disposable.
+          truncate -s 5G "$RUNNER_TEMP/th-full.ext4"
+          mkfs.ext4 -q "$RUNNER_TEMP/th-full.ext4"
+          sudo mount -o loop,nosuid,nodev "$RUNNER_TEMP/th-full.ext4" "$root"
+          trap 'sudo umount -R "$root"' EXIT
+          sudo chown "$(id -u):$(id -g)" "$root"
+          chmod 700 "$root"
+          docker exec "$PG_CONTAINER" createdb -U treeharbor_test previous
+          python3 -IB scripts/ci/early-tree-proof.py --root "$root" --examples "$TH_EXAMPLES" \
+            --binary "$RUNNER_TEMP/candidate/bin/treeharbor" --previous-binary "$RUNNER_TEMP/previous/bin/treeharbor" \
+            --pg-container "$PG_CONTAINER" --source "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/full-tree.json"
+      - name: Retain timing samples and verified commit identities
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: full-tree-recovery-and-worktrees
+          path: ${{ runner.temp }}/full-tree.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Show times to write and save
+        run: |
+          jq -r '"Two tasks edited `\(.path)` at `\(.pinned_git)` (\(.fixture_commits) commits, \(.fixture_files) files).",
+            "", "| Full-tree path | Both edits (s) | Both changes retained (s) |",
+            "| --- | ---: | ---: |",
+            "| TreeHarbor + interrupted import | \(.early_full_tree.write_s | [.[]] | max) | \(.early_full_tree.both_changesets_saved_s) |",
+            "| Git worktrees before | \(.git_before.write_s | [.[]] | max) | \(.git_before.both_commits_saved_s) |",
+            "| Git worktrees after | \(.git_after.write_s | [.[]] | max) | \(.git_after.both_commits_saved_s) |",
+            "", "The previous full native path reached its earliest possible edit at \(.previous_full_native_earliest_possible_edit.receipt_s) s (receipt).",
+            "", .conditions' "$RUNNER_TEMP/full-tree.json" >> "$GITHUB_STEP_SUMMARY"
