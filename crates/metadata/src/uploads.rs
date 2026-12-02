@@ -1,10 +1,12 @@
 //! Authenticated source ingestion. Complete verified bytes prove possession;
 //! tenant-level CAS deduplication alone never grants repository membership.
+mod frames;
+pub use frames::SOURCE_FRAME_BATCH_BYTES;
 mod reuse;
 pub use reuse::ReusedSourceBase;
 
 use crate::access::{Authorization, Permission};
-use crate::catalog::{ObjectKey, ObjectLease, publish_blobs_in, publish_in, reserve_in, settings};
+use crate::catalog::{ObjectKey, ObjectLease, publish_batch_in, publish_in, reserve_in, settings};
 use crate::intake::CommandContext;
 use crate::{Begin, Error, Metadata, Result, Scope, identifier, ttl_valid};
 use serde_json::{Value, json};
@@ -135,15 +137,15 @@ async fn membership(
     Ok(())
 }
 
-/// The first upload of a blob batch can reserve all its rows together.
+/// The first upload of a source batch can reserve all its rows together.
 /// Existing upload items or catalogue entries use the general path, which
 /// handles retries, shared live objects and retired generations.
-async fn reserve_fresh_blobs(
+async fn reserve_fresh_batch(
     tx: &mut Transaction<'_>,
     scope: &Scope,
     upload: Uuid,
     store: &ManagedStore,
-    objects: &[PreparedObject],
+    objects: &[&PreparedObject],
     purpose: Purpose,
 ) -> Result<Option<Vec<UploadTicket>>> {
     let digests: Vec<_> = objects
@@ -164,15 +166,20 @@ async fn reserve_fresh_blobs(
         .iter()
         .map(|object| object.length() as i64)
         .collect();
+    let kinds: Vec<_> = objects.iter().map(|o| i16::from(o.kind())).collect();
+    let snapshots: Vec<_> = objects
+        .iter()
+        .map(|o| o.commit_snapshot().map(|id| id.as_bytes().to_vec()))
+        .collect();
     let expected = objects.len() as u64;
     let batch = tx.transaction().await?;
     let inserted = batch
         .execute(
             "INSERT INTO th_objects (tenant,digest,generation,backend,kind,length,state)
-         SELECT $1,b.digest,1,$2,1,b.length,'uploading'
-         FROM unnest($3::bytea[],$4::bigint[]) AS b(digest,length) ORDER BY b.digest
+         SELECT $1,b.digest,1,$2,b.kind,b.length,'uploading'
+         FROM unnest($3::bytea[],$4::bigint[],$5::smallint[]) AS b(digest,length,kind) ORDER BY b.digest
          ON CONFLICT DO NOTHING",
-            &[&scope.tenant, &store.backend(), &digests, &lengths],
+            &[&scope.tenant, &store.backend(), &digests, &lengths, &kinds],
         )
         .await?;
     if inserted != expected {
@@ -197,12 +204,31 @@ async fn reserve_fresh_blobs(
     }
     let items = batch.execute(
         "INSERT INTO th_source_upload_items (tenant,repository,upload,digest,generation,hold_token,kind,length,snapshot)
-         SELECT $1,$2,$3,b.digest,1,b.token,1,b.length,NULL
-         FROM unnest($4::bytea[],$5::uuid[],$6::bigint[]) AS b(digest,token,length)",
-        &[&scope.tenant, &scope.repository, &upload, &digests, &tokens, &lengths],
+         SELECT $1,$2,$3,b.digest,1,b.token,b.kind,b.length,b.snapshot
+         FROM unnest($4::bytea[],$5::uuid[],$6::bigint[],$7::smallint[],$8::bytea[]) AS b(digest,token,length,kind,snapshot)",
+        &[&scope.tenant, &scope.repository, &upload, &digests, &tokens, &lengths, &kinds, &snapshots],
     ).await?;
     if items != expected {
         return Err(Error::UploadMembership);
+    }
+    let (origins, ids): (Vec<_>, Vec<_>) = objects
+        .iter()
+        .filter_map(|obj| {
+            obj.commit_git_origin().map(|git| {
+                (
+                    RevisionRef::Git(git).to_string(),
+                    obj.id().as_bytes().to_vec(),
+                )
+            })
+        })
+        .unzip();
+    if !ids.is_empty() && (purpose == Purpose::Github || batch.query_one(
+        "SELECT EXISTS(SELECT 1 FROM th_schema_version WHERE singleton AND version>=16)", &[]
+    ).await?.get::<_, bool>(0)) {
+        batch.execute("UPDATE th_source_upload_items i SET git_origin=o.origin
+            FROM unnest($4::bytea[],$5::text[]) AS o(digest,origin)
+            WHERE i.tenant=$1 AND i.repository=$2 AND i.upload=$3 AND i.digest=o.digest",
+            &[&scope.tenant, &scope.repository, &upload, &ids, &origins]).await?;
     }
     batch.commit().await?;
     Ok(Some(
@@ -351,7 +377,7 @@ impl Metadata {
         purpose: Purpose,
     ) -> Result<UploadTicket> {
         let mut tickets = self
-            .reserve_source_objects(auth, upload, store, std::slice::from_ref(object), purpose)
+            .reserve_source_objects(auth, upload, store, &[object], purpose, None)
             .await?;
         tickets.pop().ok_or(Error::SchemaMismatch)
     }
@@ -371,16 +397,24 @@ impl Metadata {
         {
             return Err(Error::Invalid("source blob batch"));
         }
-        self.reserve_source_objects(auth, upload, store, objects, purpose)
-            .await
+        self.reserve_source_objects(
+            auth,
+            upload,
+            store,
+            &objects.iter().collect::<Vec<_>>(),
+            purpose,
+            Some(&[]),
+        )
+        .await
     }
     async fn reserve_source_objects(
         &mut self,
         auth: &Authorization,
         upload: Uuid,
         store: &ManagedStore,
-        objects: &[PreparedObject],
+        objects: &[&PreparedObject],
         purpose: Purpose,
+        external: Option<&[(ObjectId, u8)]>,
     ) -> Result<Vec<UploadTicket>> {
         let mut tx = self.client.transaction().await?;
         settings(&tx).await?;
@@ -390,6 +424,9 @@ impl Metadata {
         if store.tenant() != s.tenant || store.backend() != row.get::<_, String>(0) {
             return Err(Error::ReceiptMismatch);
         }
+        if let Some(refs) = external {
+            membership(&tx, s, upload, refs).await?;
+        }
         let remaining_objects = row.get::<_, i64>(3) - row.get::<_, i64>(5);
         let remaining_bytes = row.get::<_, i64>(4) - row.get::<_, i64>(6);
         let count = objects.len() as i64;
@@ -398,9 +435,8 @@ impl Metadata {
             .map(|object| object.length() as i64)
             .sum::<i64>();
         let fresh = if count > 1 && count <= remaining_objects && bytes <= remaining_bytes {
-            // Only reserve_source_blob_batch calls this with multiple frames,
-            // after checking that they are distinct, sorted blobs.
-            reserve_fresh_blobs(&mut tx, s, upload, store, objects, purpose).await?
+            // Batch entry points have checked membership and sorted the distinct digests.
+            reserve_fresh_batch(&mut tx, s, upload, store, objects, purpose).await?
         } else {
             None
         };
@@ -412,7 +448,9 @@ impl Metadata {
             let mut added_objects = 0_i64;
             let mut added_bytes = 0_i64;
             for object in objects {
-                membership(&tx, s, upload, object.references()).await?;
+                if external.is_none() {
+                    membership(&tx, s, upload, object.references()).await?;
+                }
                 let digest = object.id().as_bytes().to_vec();
                 let old=tx.query_opt("SELECT hold_token,generation FROM th_source_upload_items WHERE tenant=$1 AND repository=$2 AND upload=$3 AND digest=$4", &[&s.tenant,&s.repository,&upload,&digest]).await?;
                 let token = old.as_ref().map(|r| r.get(0)).unwrap_or_else(Uuid::new_v4);
@@ -497,14 +535,8 @@ impl Metadata {
         receipt: &DurableObject,
         purpose: Purpose,
     ) -> Result<()> {
-        self.publish_source_objects(
-            auth,
-            std::slice::from_ref(ticket),
-            std::slice::from_ref(receipt),
-            purpose,
-            false,
-        )
-        .await
+        self.publish_source_objects(auth, &[ticket], &[receipt], purpose, None)
+            .await
     }
     /// Publish membership only after every blob in the bounded batch is durable.
     pub async fn publish_source_blob_batch(
@@ -522,16 +554,22 @@ impl Metadata {
         {
             return Err(Error::Invalid("source blob batch"));
         }
-        self.publish_source_objects(auth, tickets, receipts, purpose, true)
-            .await
+        self.publish_source_objects(
+            auth,
+            &tickets.iter().collect::<Vec<_>>(),
+            &receipts.iter().collect::<Vec<_>>(),
+            purpose,
+            Some(&[]),
+        )
+        .await
     }
     async fn publish_source_objects(
         &mut self,
         auth: &Authorization,
-        tickets: &[UploadTicket],
-        receipts: &[DurableObject],
+        tickets: &[&UploadTicket],
+        receipts: &[&DurableObject],
         purpose: Purpose,
-        blob_batch: bool,
+        external: Option<&[(ObjectId, u8)]>,
     ) -> Result<()> {
         let upload = tickets.first().ok_or(Error::ReceiptMismatch)?.upload;
         if tickets.len() != receipts.len() {
@@ -558,7 +596,8 @@ impl Metadata {
         {
             return Err(Error::ReceiptMismatch);
         }
-        if blob_batch {
+        if let Some(refs) = external {
+            membership(&tx, s, upload, refs).await?;
             let items = tx.query(
                 "SELECT digest,generation,hold_token FROM th_source_upload_items WHERE tenant=$1 AND repository=$2 AND upload=$3 AND digest=ANY($4::bytea[]) ORDER BY digest",
                 &[&s.tenant, &s.repository, &upload, &digests],
@@ -575,7 +614,7 @@ impl Metadata {
                 }
             }
             let leases: Vec<_> = tickets.iter().map(|ticket| &ticket.lease).collect();
-            publish_blobs_in(&tx, &leases, receipts).await?;
+            publish_batch_in(&tx, &leases, receipts).await?;
         } else {
             for (ticket, receipt) in tickets.iter().zip(receipts) {
                 let digest = ticket.lease.key().id().as_bytes().to_vec();

@@ -175,13 +175,14 @@ pub async fn send_github_source_object(
     )
     .await
 }
-pub(crate) async fn send_source_blobs(
+pub(crate) async fn send_source_batch(
     socket: &Path,
     credential: &Credential,
     upload: Uuid,
     frames: &[(treeharbor_core::ObjectId, Vec<u8>)],
     timeout: Duration,
     purpose: treeharbor_metadata::uploads::Purpose,
+    graph: bool,
 ) -> Result<(Reply, hyper::HeaderMap)> {
     use treeharbor_metadata::uploads::Purpose;
     let purpose = match purpose {
@@ -189,11 +190,12 @@ pub(crate) async fn send_source_blobs(
         Purpose::Github => "github",
     };
     let path = format!(
-        "/v1/{}/{}/{}/uploads/{}/blobs",
+        "/v1/{}/{}/{}/uploads/{}/{}",
         purpose,
         credential.scope.tenant(),
         credential.scope.repository(),
-        upload
+        upload,
+        if graph { "frames" } else { "blobs" }
     );
     let raw = exchange(
         Endpoint::Unix(socket),
@@ -202,7 +204,7 @@ pub(crate) async fn send_source_blobs(
             method: "PUT",
             uri: path,
             content_type: "application/octet-stream",
-            body: crate::source_batch::encode(frames)?,
+            body: crate::source_batch::encode(frames, graph)?,
             max_response: MAX_RESPONSE,
             output: None,
         },

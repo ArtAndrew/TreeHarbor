@@ -3,6 +3,8 @@ mod batches;
 mod common;
 #[path = "uploads/exports.rs"]
 mod exports;
+#[path = "uploads/frames.rs"]
+mod frames;
 use common::{cleanup, connection, setup};
 use treeharbor_core::{
     Changes, Commit, Directory, Entry, EntryMode, EntryRef, Name, Object, RevisionRef,

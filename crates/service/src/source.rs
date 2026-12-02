@@ -62,12 +62,13 @@ pub(crate) struct Route {
     scope: Scope,
     upload: Uuid,
     object: Option<ObjectId>,
+    graph: bool,
     change: bool,
     github: bool,
 }
 impl Route {
     pub(crate) fn is_blob_batch(&self) -> bool {
-        self.object.is_none()
+        self.object.is_none() && !self.graph
     }
     pub(crate) fn is_change(&self) -> bool {
         self.change
@@ -103,6 +104,16 @@ pub(crate) fn route(path: &str) -> Option<Route> {
             upload,
             "blobs",
         ] => (*purpose, *tenant, *repo, *upload, None),
+        [
+            "",
+            "v1",
+            "source",
+            tenant,
+            repo,
+            "uploads",
+            upload,
+            "frames",
+        ] => ("source", *tenant, *repo, *upload, None),
         _ => return None,
     };
     let repository: Uuid = repo.parse().ok()?;
@@ -114,6 +125,7 @@ pub(crate) fn route(path: &str) -> Option<Route> {
         scope: Scope::new(tenant, repository).ok()?,
         upload: upload_id,
         object,
+        graph: parts.last() == Some(&"frames"),
         change: purpose == "changes",
         github: purpose == "github",
     })
@@ -234,9 +246,8 @@ pub(crate) async fn put(
                 PreparedObject::from_frame(id, bytes.to_vec())
                     .map_err(|_| fail(400, "invalid_object"))?,
             ],
-            None => {
-                source_batch::decode(&bytes).ok_or_else(|| fail(400, "invalid_object_batch"))?
-            }
+            None => source_batch::decode(&bytes, route.graph)
+                .ok_or_else(|| fail(400, "invalid_object_batch"))?,
         };
         let tenant = TenantId::new(&tenant).map_err(|_| fail(400, "invalid_request"))?;
         let store = ManagedStore::open(config.root, tenant, &config.backend)
@@ -246,7 +257,7 @@ pub(crate) async fn put(
     .await
     .map_err(|_| fail(500, "storage_error"))??;
     if route.object.is_none() {
-        return put_blobs(route, auth, store, objects, permit, pool).await;
+        return put_batch(route, auth, store, objects, permit, pool).await;
     }
     let object = objects.pop().ok_or_else(|| fail(500, "storage_error"))?;
     let mut db = pool
@@ -315,7 +326,7 @@ pub(crate) async fn put(
     )
 }
 
-async fn put_blobs(
+async fn put_batch(
     route: Route,
     auth: Authorization,
     store: ManagedStore,
@@ -332,11 +343,16 @@ async fn put_blobs(
         .get()
         .await
         .map_err(|_| fail(503, "database_unavailable"))?;
-    let tickets = db
-        .metadata
-        .reserve_source_blob_batch(&auth, route.upload, &store, &objects, purpose)
-        .await
-        .map_err(metadata)?;
+    let tickets = if route.graph {
+        db.metadata
+            .reserve_source_frame_batch(&auth, route.upload, &store, &objects)
+            .await
+    } else {
+        db.metadata
+            .reserve_source_blob_batch(&auth, route.upload, &store, &objects, purpose)
+            .await
+    }
+    .map_err(metadata)?;
     drop(db);
     let (tickets, receipts, _permit) = tokio::task::spawn_blocking(move || {
         let reserved: Vec<_> = tickets
@@ -355,10 +371,16 @@ async fn put_blobs(
         .get()
         .await
         .map_err(|_| fail(503, "database_unavailable"))?;
-    db.metadata
-        .publish_source_blob_batch(&auth, &tickets, &receipts, purpose)
-        .await
-        .map_err(metadata)?;
+    if route.graph {
+        db.metadata
+            .publish_source_frame_batch(&auth, &tickets, &receipts)
+            .await
+    } else {
+        db.metadata
+            .publish_source_blob_batch(&auth, &tickets, &receipts, purpose)
+            .await
+    }
+    .map_err(metadata)?;
     let ids: Vec<_> = receipts
         .iter()
         .map(|receipt| receipt.id().to_string())

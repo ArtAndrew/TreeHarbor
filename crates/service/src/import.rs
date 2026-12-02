@@ -286,13 +286,14 @@ impl UploadFrames<'_> {
     ) -> Result<Option<Reply>> {
         if blobs.len() > 1 && *batch_limit > 1 {
             blobs.sort_unstable_by_key(|frame| frame.0);
-            let (reply, headers) = client::send_source_blobs(
+            let (reply, headers) = client::send_source_batch(
                 self.socket,
                 self.credential,
                 self.upload,
                 blobs,
                 self.timeout,
                 self.purpose,
+                false,
             )
             .await?;
             match batch_receipt(&reply, &headers, blobs)? {
@@ -309,6 +310,67 @@ impl UploadFrames<'_> {
         for (id, frame) in blobs.drain(..) {
             if let Some(rejection) = self.send_one(id, frame).await? {
                 return Ok(Some(rejection));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Keep the pack's verified dependency order. A previous server can take
+    /// the unacknowledged suffix with the existing blob and single-object API.
+    async fn send_graph(
+        &self,
+        mut ids: Vec<ObjectId>,
+        store: Arc<impl ObjectStore + Send + Sync + 'static>,
+        retained: &BTreeSet<ObjectId>,
+    ) -> Result<Option<Reply>> {
+        ids.retain(|id| !retained.contains(id));
+        let mut offset = 0;
+        while offset < ids.len() {
+            let end = offset + (ids.len() - offset).min(source_batch::MAX_OBJECTS);
+            let window = ids[offset..end].to_vec();
+            let reader = Arc::clone(&store);
+            let group = tokio::task::spawn_blocking(move || read_frames(reader.as_ref(), &window))
+                .await
+                .map_err(|_| Error::ImportWorker)?
+                .map_err(crate::pack::Error::Object)?;
+            let mut frames: Vec<_> = group.into_iter().map(|f| (f.id, f.frame)).collect();
+            // The final read may cross the envelope budget. Keep it for the
+            // next request. An oversized first frame uses the single-object API.
+            let mut size = source_batch::HEADER_BYTES;
+            let fit = frames
+                .iter()
+                .take_while(|(_, frame)| {
+                    size += source_batch::LENGTH_BYTES + frame.len();
+                    size <= source_batch::MAX_BYTES
+                })
+                .count();
+            if fit < 2 {
+                let (id, frame) = frames.swap_remove(0);
+                if let Some(reply) = self.send_one(id, frame).await? {
+                    return Ok(Some(reply));
+                }
+                offset += 1;
+                continue;
+            }
+            frames.truncate(fit);
+            let (reply, headers) = client::send_source_batch(
+                self.socket,
+                self.credential,
+                self.upload,
+                &frames,
+                self.timeout,
+                self.purpose,
+                true,
+            )
+            .await?;
+            match batch_receipt(&reply, &headers, &frames)? {
+                BatchReceipt::Stored { .. } => offset += fit,
+                BatchReceipt::Rejected => return Ok(Some(reply)),
+                BatchReceipt::Unsupported => {
+                    return self
+                        .send(ids.split_off(offset), store, &BTreeSet::new())
+                        .await;
+                }
             }
         }
         Ok(None)
@@ -560,7 +622,12 @@ impl Transfer<'_> {
             upload: self.upload,
             purpose: Purpose::Human,
         };
-        if let Some(reply) = sender.send(ids, store, &retained).await?
+        let rejection = if self.source_root.is_some() {
+            sender.send_graph(ids, store, &retained).await?
+        } else {
+            sender.send(ids, store, &retained).await?
+        };
+        if let Some(reply) = rejection
             && (reply.status.as_u16() != 409
                 || reply.body["error"]["code"] != "upload_state_changed")
         {

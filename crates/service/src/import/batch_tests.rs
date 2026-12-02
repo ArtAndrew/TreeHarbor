@@ -69,7 +69,7 @@ async fn batch_hints_and_legacy_fallback_roundtrip_over_the_local_socket() {
                     let path = request.uri().path().to_owned();
                     let body = request.into_body().collect().await.unwrap().to_bytes();
                     let (status, receipt) = if path.ends_with("/blobs") {
-                        let objects = source_batch::decode(&body).unwrap();
+                        let objects = source_batch::decode(&body, false).unwrap();
                         assert_eq!(objects.len(), 2);
                         if has_route {
                             let ids: Vec<_> = objects.iter().map(|o| o.id().to_string()).collect();
