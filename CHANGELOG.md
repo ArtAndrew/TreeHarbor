@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.41-alpha.1 — start two full-tree edits before history import finishes
+
+The [early full-tree controller](examples/early-tree/README.md) gives two Linux workers private writable views from a pinned Git commit. Each can edit one declared file anywhere in the supported tree. A stopped pair can be captured on persistent disk while history imports. After import resumes, the service saves each edit as a separate ChangeSet with its original run and base.
+
 ## 0.1.40-alpha.1 — start and resume parallel agent tasks from a Git commit
 
 - On a configured Connected host, the [pilot command](examples/connected-pr/README.md#run-a-pilot-from-one-github-commit) takes a Git commit and two named tasks, prepares their workspaces and resumes publication from the saved pair directory. Preflight checks runtime and repository readiness before starting jobs.

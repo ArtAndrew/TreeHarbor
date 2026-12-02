@@ -15,6 +15,7 @@ infrastructure.
 | Try the two-agent workflow on GitHub | [Run the hosted Standalone example](../README.md#try-it-on-github-actions) | A GitHub fork with Actions enabled |
 | Inspect retained changes on your laptop | [Download a sample Git history](../examples/standalone/README.md#inspect-a-sample-without-running-treeharbor) | Git and curl |
 | Run two tasks and get real draft PRs | [Provision a Linux host](#2-prepare-one-disposable-connected-repository), then [run a pair](../examples/connected-pr/README.md#run-a-pilot-from-one-github-commit) | Linux x86-64/ARM64, GitHub CLI, Git, Python 3.11+, PostgreSQL, GitHub App, Docker/cgroup v2 and gVisor |
+| Edit a nested file while Git history imports | [Early full-tree workspaces](../examples/early-tree/README.md) | Configured Linux host, local Git source, OverlayFS and a full delivery profile |
 | Keep your existing agent runtime | [Remote task assignment](remote-tasks-v1.md) | Prepared TreeHarbor service and pinned source; your controller supplies execution/isolation |
 | Run two agents in Standalone | [Packaged overlap example](../examples/standalone/README.md) | Signed Linux package, Docker/gVisor, static BusyBox and a local PostgreSQL image |
 | Connect an MCP host | [Experimental MCP stdio adapter](mcp.md) | Prepared local service, scoped agent credential and stdio-capable host; no managed launch or GitHub publishing tool |
