@@ -1,63 +1,33 @@
 name: Cold import and four parallel workspaces
 on:
   workflow_dispatch:
-    inputs:
-      baseline:
-        description: Baseline TreeHarbor commit
-        required: true
-        default: c3473bbac4d909a48ea8cfc72b330cf5a0d43611
-      fixture:
-        description: Source repository for both variants and Git
-        type: choice
-        options:
-          - synthetic
-          - treeharbor-history
-        default: synthetic
-      revision_seed:
-        description: Test the candidate's verified source cache across the changed commit
-        type: boolean
-        default: false
 permissions:
   contents: read
 jobs:
   compare:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 55
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ inputs.baseline }}
-          path: benchmark-baseline
-          persist-credentials: false
-      - name: Build both optimized Linux ARM64 binaries before timing
+      - name: Fetch the pinned public release CLI
+        shell: bash
         run: |
           set -euo pipefail
-          rustup toolchain install 1.99.1 --profile minimal --target aarch64-unknown-linux-musl
-          sh scripts/install-noble-build-packages.sh musl-tools cmake
-          for tree in benchmark-baseline .; do
-            cargo +1.99.1 build --locked --release --target aarch64-unknown-linux-musl \
-              --manifest-path "$tree/Cargo.toml" --target-dir "$tree/target" \
-              -p treeharbor-service -p treeharbor-runtime --bin treeharbor --bin treeharbor-cow-driver
-          done
-          docker pull postgres:18.6
-      - name: Compare baseline and candidate twice on the same host
-        env:
-          BENCH_FIXTURE: ${{ inputs.fixture }}
-          TEST_REVISION_SEED: ${{ inputs.revision_seed }}
-        run: bash scripts/ci/cold-import-benchmark.sh "$GITHUB_WORKSPACE/benchmark-baseline" "$RUNNER_TEMP/cold-import"
-      - name: Keep raw observations
-        if: always()
+          package=treeharbor-0.1.39-alpha.1-aarch64-unknown-linux-musl
+          curl -fsSL --retry 3 "https://github.com/ArtAndrew/TreeHarbor/releases/download/v0.1.39-alpha.1/$package.tar.gz" -o "$RUNNER_TEMP/release.tar.gz"
+          cd "$RUNNER_TEMP"
+          echo '22aac95e0414c1274b94bd2d304cea2abc16af326190e2df22e9412b1149d1e6  release.tar.gz' | sha256sum -c -
+          tar -xOf release.tar.gz "$package/bin/treeharbor" > treeharbor
+          chmod 0700 treeharbor
+      - name: Time independent edits on the pinned local history
+        run: python3 scripts/ci/pinned-history-first-edit.py "$GITHUB_WORKSPACE" "$RUNNER_TEMP/treeharbor" "$RUNNER_TEMP/first-edit.json"
+      - name: Keep per-lane observations
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cold-import-comparison
-          path: |
-            ${{ runner.temp }}/cold-import/host.json
-            ${{ runner.temp }}/cold-import/baseline-1.json
-            ${{ runner.temp }}/cold-import/candidate-1.json
-            ${{ runner.temp }}/cold-import/candidate-2.json
-            ${{ runner.temp }}/cold-import/baseline-2.json
-          if-no-files-found: warn
+          name: pinned-history-first-edit
+          path: ${{ runner.temp }}/first-edit.json
+          if-no-files-found: error
           retention-days: 30
