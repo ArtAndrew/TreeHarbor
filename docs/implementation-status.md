@@ -1,6 +1,18 @@
 # Implementation status
 
-## 0.1.40-alpha.1 — cold source imports
+## 0.1.40-alpha.1 — resume parallel tasks and reduce cold source imports
+
+The [Connected pilot helper](../examples/connected-pr/README.md#run-a-pilot-from-one-github-commit)
+starts from a full GitHub commit on a provisioned operator host. Two named tasks
+have separate workspaces, task identities and draft PRs. The [early checkout
+controller](../examples/early-checkout/README.md) can resume interrupted
+preparation and verify a second pinned file used as read-only task input.
+These paths are intended for operator-assisted pilots.
+
+File-only nodes can experiment with [reusing verified regular-file data](experimental-cow.md)
+when building an image for a changed commit. The prepared images remain
+independent. Select this option explicitly and include its disk costs when
+comparing with Git.
 
 Cold imports can group more small blobs per local request and overlap durable
 file syncs. Packed conversion now verifies the graph once during capture and

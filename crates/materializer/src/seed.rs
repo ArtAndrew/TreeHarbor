@@ -6,6 +6,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs::{self, DirBuilder, OpenOptions},
     io::{self, BufReader, BufWriter, Read, Write},
     os::unix::{
@@ -32,6 +33,7 @@ pub struct SourceSeed {
     root: PathBuf,
     binding: [u8; 32],
     profile: SourceProfile,
+    across_revisions: bool,
     lock: Arc<RwLock<()>>,
 }
 
@@ -40,6 +42,8 @@ pub struct SourceSeed {
 struct Receipt {
     binding: [u8; 32],
     root: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    snapshot: Option<String>,
     manifest: [u8; 32],
     source_bytes: u64,
 }
@@ -55,7 +59,23 @@ impl SourceSeed {
             root,
             binding,
             profile,
+            across_revisions: false,
             lock,
+        }
+    }
+
+    /// Enable the bounded multi-image experiment. The caller binds this seed
+    /// to one storage, tenant, repository, authority epoch and source profile.
+    pub fn across_revisions(mut self) -> Self {
+        self.across_revisions = true;
+        self
+    }
+
+    fn capacity(&self) -> (usize, u64) {
+        if self.across_revisions {
+            (16_384, 48 << 20)
+        } else {
+            (MAX_ENTRIES, MAX_FILES_BYTES)
         }
     }
 
@@ -69,7 +89,7 @@ impl SourceSeed {
         root: ObjectId,
         snapshot: ObjectId,
         limits: Limits,
-    ) -> Result<Option<SeedInputs>> {
+    ) -> Result<Option<SeedRead>> {
         let _lock = self.lock.read().map_err(|_| Error::Configuration)?;
         publication::directory(&self.root)?;
         let ready = publication::directory(&self.root.join("ready"))?;
@@ -81,7 +101,7 @@ impl SourceSeed {
         }
         let receipt: Receipt = serde_json::from_slice(&bytes)?;
         if receipt.binding != self.binding
-            || receipt.root != root.to_string()
+            || (!self.across_revisions && receipt.root != root.to_string())
             || receipt.source_bytes > limits.max_source_bytes
         {
             return Ok(None);
@@ -93,16 +113,26 @@ impl SourceSeed {
         {
             return Err(Error::Limit);
         }
+        let previous = self.across_revisions && receipt.root != root.to_string();
+        let cached_snapshot = match &receipt.snapshot {
+            Some(id) => id.parse()?,
+            None if previous => return Ok(None),
+            None => snapshot,
+        };
+        if !previous && cached_snapshot != snapshot {
+            return Ok(None);
+        }
+        let (entries, bytes) = self.capacity();
         let limits = Limits {
-            max_entries: limits.max_entries.min(MAX_ENTRIES),
-            max_workspace_bytes: limits.max_workspace_bytes.min(MAX_FILES_BYTES),
+            max_entries: limits.max_entries.min(entries),
+            max_workspace_bytes: limits.max_workspace_bytes.min(bytes),
             ..limits
         };
         let manifest = recovery::read_manifest(
             &ready,
             BaselineExpectation {
                 scope,
-                snapshot,
+                snapshot: cached_snapshot,
                 profile: &self.profile,
                 manifest_digest: receipt.manifest,
             },
@@ -110,13 +140,17 @@ impl SourceSeed {
         )?;
         let mut contents = BufReader::new(publication::read_file(&ready, CONTENTS)?);
         let leaves = read_leaves(&mut contents, &manifest, limits)?;
-        Ok(Some(SeedInputs { manifest, leaves }))
+        let inputs = SeedInputs { manifest, leaves };
+        Ok(Some(if previous {
+            SeedRead::Blobs(inputs.verified_regular_blobs())
+        } else {
+            SeedRead::Exact(inputs)
+        }))
     }
 
     pub(crate) fn remember(&self, stage: &Stage, root: ObjectId) -> Result<()> {
-        if stage.manifest.entries.len() > MAX_ENTRIES
-            || stage.stats.workspace_bytes > MAX_FILES_BYTES
-        {
+        let (entries, bytes) = self.capacity();
+        if stage.manifest.entries.len() > entries || stage.stats.workspace_bytes > bytes {
             return Ok(());
         }
         let files = stage.files();
@@ -151,8 +185,11 @@ impl SourceSeed {
             let receipt = Receipt {
                 binding: self.binding,
                 root: root.to_string(),
+                snapshot: self
+                    .across_revisions
+                    .then(|| stage.manifest.snapshot.to_string()),
                 manifest: Sha256::digest(&manifest).into(),
-                source_bytes: stage.stats.source_encoded_bytes,
+                source_bytes: stage.charged_source_bytes(),
             };
             write_new(
                 &pending.join("receipt.json"),
@@ -169,11 +206,27 @@ impl SourceSeed {
     }
 }
 
+pub(crate) enum SeedRead {
+    Exact(SeedInputs),
+    Blobs(BTreeMap<ObjectId, Vec<u8>>),
+}
+
 pub(crate) struct SeedInputs {
     manifest: Manifest,
     leaves: Vec<Vec<u8>>,
 }
 impl SeedInputs {
+    fn verified_regular_blobs(self) -> BTreeMap<ObjectId, Vec<u8>> {
+        self.manifest
+            .entries
+            .into_values()
+            .filter(|entry| entry.mode != EntryMode::Directory)
+            .zip(self.leaves)
+            .filter(|(entry, _)| matches!(entry.mode, EntryMode::File | EntryMode::Executable))
+            .map(|(entry, data)| (entry.target, data))
+            .collect()
+    }
+
     pub fn replay(self, mut stage: Stage) -> Result<Stage> {
         let started = Instant::now();
         let mut leaves = self.leaves.into_iter();
@@ -289,6 +342,7 @@ mod tests {
         let receipt = Receipt {
             binding: [1; 32],
             root: ObjectId::from_bytes([2; 32]).to_string(),
+            snapshot: None,
             manifest: [3; 32],
             source_bytes: 4096,
         };

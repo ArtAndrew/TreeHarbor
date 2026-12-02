@@ -221,9 +221,16 @@ impl<'a> Loader<'a> {
         let Object::ChangeOperations(ops) = self.get(i.original_operations).await? else {
             return Err(fail(500, "native_candidate_graph"));
         };
-        let base = self.tree(i.base_snapshot).await?;
-        let current = self.tree(i.current_snapshot).await?;
-        let proposed = self.tree(i.proposed_snapshot).await?;
+        // Common when the branch still points at the agent's starting snapshot.
+        // Each distinct tree is traversed and charged to the request budget once.
+        let snapshots = [i.base_snapshot, i.current_snapshot, i.proposed_snapshot];
+        let mut trees = BTreeMap::new();
+        for snapshot in snapshots {
+            if let std::collections::btree_map::Entry::Vacant(slot) = trees.entry(snapshot) {
+                slot.insert(self.tree(snapshot).await?);
+            }
+        }
+        let [base, current, proposed] = snapshots.map(|id| &trees[&id]);
         let paths: BTreeSet<_> = base
             .keys()
             .chain(current.keys())

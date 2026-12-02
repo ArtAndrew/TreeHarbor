@@ -33,6 +33,7 @@ pub(crate) struct Stage {
     previous: Option<Arc<Manifest>>,
     limits: Limits,
     pub(crate) stats: Statistics,
+    cached_encoded_bytes: u64,
     planned_path_bytes: u64,
     actual_path_bytes: u64,
     actual: BTreeSet<Vec<u8>>,
@@ -75,6 +76,7 @@ impl Stage {
             previous: previous.as_ref().map(|p| p.manifest.clone()),
             limits,
             stats: Statistics::default(),
+            cached_encoded_bytes: 0,
             planned_path_bytes: 0,
             actual_path_bytes: 0,
             actual: BTreeSet::new(),
@@ -94,11 +96,26 @@ impl Stage {
     fn path(&self, relative: &[u8]) -> PathBuf {
         self.files().join(std::ffi::OsStr::from_bytes(relative))
     }
+    pub(crate) fn charged_source_bytes(&self) -> u64 {
+        self.stats
+            .source_encoded_bytes
+            .saturating_add(self.cached_encoded_bytes)
+    }
+    pub(crate) fn charge_cached_blob(&mut self, length: usize) -> Result<()> {
+        self.cached_encoded_bytes = self
+            .cached_encoded_bytes
+            .checked_add((treeharbor_core::FRAME_HEADER + length) as u64)
+            .ok_or(Error::Limit)?;
+        if self.charged_source_bytes() > self.limits.max_source_bytes {
+            return Err(Error::Limit);
+        }
+        Ok(())
+    }
     pub fn read_budget(&self) -> Result<u64> {
         let remaining = self
             .limits
             .max_source_bytes
-            .saturating_sub(self.stats.source_encoded_bytes);
+            .saturating_sub(self.charged_source_bytes());
         if remaining == 0 {
             return Err(Error::Limit);
         }
@@ -119,7 +136,7 @@ impl Stage {
             .source_encoded_bytes
             .checked_add(object.encoded_length())
             .ok_or(Error::Limit)?;
-        if self.stats.source_encoded_bytes > self.limits.max_source_bytes {
+        if self.charged_source_bytes() > self.limits.max_source_bytes {
             return Err(Error::Limit);
         }
         Ok(())

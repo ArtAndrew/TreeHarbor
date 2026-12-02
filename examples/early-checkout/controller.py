@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """A trusted external controller for two single-file edits during Git ingestion."""
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -31,7 +32,7 @@ def syncdir(path):
         os.close(fd)
 
 
-def save(path, data):
+def save(path, data, mode=0o600):
     """The controller holds the state lock or exclusively owns this new directory."""
     if path.exists():
         raise FileExistsError(path)
@@ -39,6 +40,7 @@ def save(path, data):
         try:
             tmp.write(data)
             tmp.flush()
+            os.fchmod(tmp.fileno(), mode)
             os.fsync(tmp.fileno())
             os.rename(tmp.name, path)
         finally:
@@ -67,10 +69,53 @@ def git(source, *args):
     return subprocess.check_output(["git", "-C", source, "--literal-pathspecs", *args], env=env)
 
 
+def existing_workspace_pair(state, selection):
+    private_dir(state)
+    if not (state / "intent.json").is_file():
+        raise ValueError("incomplete controller state: preserve any edits here and prepare in a fresh state directory")
+    intent = load(state / "intent.json")
+    require({key: value for key, value in intent.items() if key != "tasks"} == selection,
+            "this state already belongs to a different request; use another state directory")
+    require(set(intent["tasks"]) == set(LABELS), "damaged task identities")
+    identifiers = []
+    for task in intent["tasks"].values():
+        require(set(task) == {"workspace", "run", "upload", "changeset"}, "damaged task identities")
+        for value in task.values():
+            require(isinstance(value, str), "damaged task identity")
+            parsed = uuid.UUID(value)
+            require(str(parsed) == value and parsed.int != 0, "damaged task identity")
+            identifiers.append(value)
+    require(len(set(identifiers)) == len(identifiers), "duplicate task identities")
+    require(not (state / "captured").exists(), "already captured; resume submit using the same state")
+    preimage_file = "editable-original" if "input" in selection else "original"
+    require(hashlib.sha256((state / preimage_file).read_bytes()).hexdigest() == selection["preimage_sha256"],
+            "damaged local preimage")
+    if "input" in selection:
+        require(hashlib.sha256((state / "input").read_bytes()).hexdigest() == selection["input"]["preimage_sha256"],
+                "damaged local input")
+    private_dir(state / "workspaces")
+    for label in LABELS:
+        private_dir(state / "workspaces" / label)
+
+
+def pinned_blob(source, commit, fmt, path):
+    require(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}", path),
+            "choose an ordinary root-level file")
+    entry = git(source, "ls-tree", "-z", commit, "--", path)
+    meta, sep, name = entry.partition(b"\t")
+    require(sep and name == path.encode() + b"\0", "path is absent from the pinned tree")
+    mode, kind, oid = meta.decode().split()
+    require(kind == "blob" and mode in ("100644", "100755"), "only an existing regular file is supported")
+    require(0 <= int(git(source, "cat-file", "-s", oid)) <= LIMIT, "selected file exceeds 1 MiB")
+    original = git(source, "cat-file", "blob", oid)
+    require(hashlib.new(fmt, b"blob " + str(len(original)).encode() + b"\0" + original).hexdigest() == oid,
+            "Git blob does not match the pinned tree")
+    return {"path": path, "mode": mode, "preimage_sha256": hashlib.sha256(original).hexdigest()}, original
+
+
 def prepare(args):
     private_dir(args.state.parent)
-    require(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}", args.path),
-            "choose one ordinary root-level file")
+    require(len(args.inputs) <= 1, "choose at most one additional read-only input")
     require(args.epoch > 0 and str(uuid.UUID(args.repository)) == args.repository,
             "invalid repository scope or epoch")
     fmt = git(args.source, "rev-parse", "--show-object-format").strip().decode()
@@ -79,34 +124,67 @@ def prepare(args):
             "an exact full Git commit is required")
     resolved = git(args.source, "rev-parse", "--verify", args.git_commit + "^{commit}").strip().decode()
     require(resolved == args.git_commit, "the named object is not the selected commit")
-    entry = git(args.source, "ls-tree", "-z", args.git_commit, "--", args.path)
-    meta, sep, name = entry.partition(b"\t")
-    require(sep and name == args.path.encode() + b"\0", "path is absent from the pinned tree")
-    mode, kind, oid = meta.decode().split()
-    require(kind == "blob" and mode in ("100644", "100755"), "only an existing regular file is supported")
-    require(0 <= int(git(args.source, "cat-file", "-s", oid)) <= LIMIT, "selected file exceeds 1 MiB")
-    original = git(args.source, "cat-file", "blob", oid)
-    require(hashlib.new(fmt, b"blob " + str(len(original)).encode() + b"\0" + original).hexdigest() == oid,
-            "Git blob does not match the pinned tree")
+    target, original = pinned_blob(args.source, args.git_commit, fmt, args.path)
     state = args.state
-    state.mkdir(mode=0o700)
-    syncdir(state.parent)
-    save(state / "original", original)
-    (state / "workspaces").mkdir()
-    tasks = {}
-    for label in LABELS:
-        directory = state / "workspaces" / label
-        directory.mkdir()
-        path = directory / args.path
-        save(path, original)
-        path.chmod(0o700 if mode == "100755" else 0o600)
-        tasks[label] = {k: str(uuid.uuid4()) for k in ("workspace", "run", "upload", "changeset")}
-    intent = {"tenant": args.tenant, "repository": args.repository, "epoch": args.epoch,
-              "git_revision": f"git:{fmt}:{args.git_commit}", "path": args.path, "mode": mode,
-              "preimage_sha256": hashlib.sha256(original).hexdigest(), "tasks": tasks}
-    save_json(state / "intent.json", intent)
-    return {"git_revision": intent["git_revision"], "workspaces": {
+    selection = {"tenant": args.tenant, "repository": args.repository, "epoch": args.epoch,
+                 "git_revision": f"git:{fmt}:{args.git_commit}", **target}
+    if args.inputs:
+        input_path = args.inputs[0]
+        require(input_path.lower() != args.path.lower(), "choose distinct input and editable paths")
+        context, input_bytes = pinned_blob(args.source, args.git_commit, fmt, input_path)
+        selection.update(version=2, input=context)
+    with contextlib.ExitStack() as resources:
+        stage = None
+        if not os.path.lexists(state):
+            tmp = resources.enter_context(tempfile.TemporaryDirectory(prefix=".treeharbor-prepare-", dir=state.parent))
+            stage = Path(tmp) / "pair"
+            stage.mkdir(mode=0o700)
+            if args.inputs:
+                # A legacy submitter requires "original". Keep the extended
+                # preimage separate so an older binary cannot skip the input.
+                save(stage / "editable-original", original)
+                save(stage / "input", input_bytes)
+            else:
+                save(stage / "original", original)
+            views = stage / "workspaces"
+            views.mkdir(mode=0o700)
+            tasks = {}
+            for label in LABELS:
+                directory = views / label
+                directory.mkdir(mode=0o700)
+                save(directory / args.path, original, 0o700 if target["mode"] == "100755" else 0o600)
+                if args.inputs:
+                    save(directory / input_path, input_bytes, 0o500 if context["mode"] == "100755" else 0o400)
+                tasks[label] = {k: str(uuid.uuid4()) for k in ("workspace", "run", "upload", "changeset")}
+            syncdir(views)
+            save_json(stage / "intent.json", dict(selection, tasks=tasks))
+        # Cooperating controllers lock the private parent only for publication.
+        # Work on independent task pairs can prepare their files concurrently.
+        parent_fd = os.open(state.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        resources.callback(os.close, parent_fd)
+        fcntl.flock(parent_fd, fcntl.LOCK_EX)
+        if os.path.lexists(state):
+            existing_workspace_pair(state, selection)
+        else:
+            require(stage is not None, "state was removed during prepare; inspect it before retrying")
+            stage.rename(state)
+            syncdir(stage.parent)
+        # A retry may be the first process to survive publication long enough
+        # to acknowledge the parent directory entry durably.
+        os.fsync(parent_fd)
+    return {"git_revision": selection["git_revision"], "workspaces": {
         label: str(state / "workspaces" / label) for label in LABELS}}
+
+
+def stopped_file(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as file:
+        status = os.fstat(fd)
+        require(stat.S_ISREG(status.st_mode) and status.st_nlink == 1 and status.st_size <= LIMIT,
+                "capture requires a single bounded regular file")
+        data = file.read(LIMIT + 1)
+    require(len(data) == status.st_size, "file size changed during capture")
+    return data, stat.S_IMODE(status.st_mode)
 
 
 def capture(state, intent):
@@ -114,21 +192,24 @@ def capture(state, intent):
     if target.exists():
         return load(target / "files.json")
     metadata = {}
+    context = intent.get("input")
+    names = {intent["path"]}
+    if context:
+        names.add(context["path"])
     with tempfile.TemporaryDirectory(dir=state) as temp:
         stage = Path(temp) / "pair"
         stage.mkdir()
         for label in LABELS:
             directory = state / "workspaces" / label
             private_dir(directory)
-            require(sorted(os.listdir(directory)) == [intent["path"]], "unexpected added or removed file")
-            fd = os.open(directory / intent["path"], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, "rb") as file:
-                status = os.fstat(fd)
-                require(stat.S_ISREG(status.st_mode) and status.st_nlink == 1 and status.st_size <= LIMIT,
-                        "capture requires a single bounded regular file")
-                data = file.read(LIMIT + 1)
-            require(len(data) == status.st_size, "file size changed during capture")
-            mode = "100755" if status.st_mode & stat.S_IXUSR else "100644"
+            require(set(os.listdir(directory)) == names, "unexpected added or removed file")
+            if context:
+                input_bytes, input_mode = stopped_file(directory / context["path"])
+                expected_mode = 0o500 if context["mode"] == "100755" else 0o400
+                require(input_mode == expected_mode and hashlib.sha256(input_bytes).hexdigest() == context["preimage_sha256"],
+                        "read-only input content or permissions changed")
+            data, file_mode = stopped_file(directory / intent["path"])
+            mode = "100755" if file_mode & stat.S_IXUSR else "100644"
             digest = hashlib.sha256(data).hexdigest()
             require((digest, mode) != (intent["preimage_sha256"], intent["mode"]), "task made no change")
             metadata[label] = {"mode": mode, "sha256": digest}
@@ -159,8 +240,12 @@ def submit(args, intent):
     expect(journal, version=1, tenant=intent["tenant"], repository=intent["repository"],
            authority="connected", epoch=intent["epoch"], commit=manifest["commit"],
            pack_fingerprint=fingerprint)
-    original = (state / "original").read_bytes()
+    context = intent.get("input")
+    original = (state / ("editable-original" if context else "original")).read_bytes()
     require(hashlib.sha256(original).hexdigest() == intent["preimage_sha256"], "damaged local preimage")
+    if context:
+        input_bytes = (state / "input").read_bytes()
+        require(hashlib.sha256(input_bytes).hexdigest() == context["preimage_sha256"], "damaged local input")
     captured = load(state / "captured" / "files.json")
     admission = {"base": base, "snapshot": snapshot, "profile": args.profile_digest}
     bound = state / "admission.json"
@@ -174,6 +259,15 @@ def submit(args, intent):
         envelope = json.loads(body)
         require(envelope.get("version") == 1, "unexpected service response version")
         return envelope["result"]
+
+    def admitted_object(ws, selected, original_bytes, output):
+        observed = cli("source-file", *fence, "--workspace", ws, "--generation", "1",
+                       "--path", selected["path"], "--output", output)
+        expect(observed, workspace=ws, generation=1, authority="connected", epoch=intent["epoch"],
+               base=base, snapshot=snapshot, profile_digest=args.profile_digest, mode=selected["mode"])
+        require(DIGEST.fullmatch(observed["object"]) and output.read_bytes() == original_bytes,
+                "admitted preimage bytes differ from Git")
+        return observed["object"]
 
     expect(cli("repository-info"), tenant=intent["tenant"], repository=intent["repository"],
            authority="connected", epoch=intent["epoch"])
@@ -191,13 +285,9 @@ def submit(args, intent):
         ops_path = state / (label + "-operations.json")
         if not ops_path.exists():
             with tempfile.TemporaryDirectory(dir=state) as tmp:
-                baseline = Path(tmp) / "baseline"
-                read = cli("source-file", *fence, "--workspace", ws, "--generation", "1",
-                           "--path", intent["path"], "--output", baseline)
-                expect(read, workspace=ws, generation=1, authority="connected", epoch=intent["epoch"],
-                       base=base, snapshot=snapshot, profile_digest=args.profile_digest, mode=intent["mode"])
-                require(baseline.read_bytes() == original and DIGEST.fullmatch(read["object"]),
-                        "admitted preimage bytes differ from Git")
+                preimage = admitted_object(ws, intent, original, Path(tmp) / "baseline")
+                if context:
+                    admitted_object(ws, context, input_bytes, Path(tmp) / "input")
             file = state / "captured" / label
             require(hashlib.sha256(file.read_bytes()).hexdigest() == captured[label]["sha256"], "damaged capture")
             cli("change-begin", "--key", "upload-" + run, *fence, "--upload", ids["upload"],
@@ -205,7 +295,7 @@ def submit(args, intent):
             replacement = cli("change-put", "--upload", ids["upload"], "--file", file)["object"]
             require(DIGEST.fullmatch(replacement), "invalid accepted replacement object")
             save_json(ops_path, [{"path_hex": intent["path"].encode().hex(),
-                      "expected": {"mode": int(intent["mode"], 8), "object": read["object"]},
+                      "expected": {"mode": int(intent["mode"], 8), "object": preimage},
                       "replacement": {"mode": int(captured[label]["mode"], 8), "object": replacement}}])
         accepted = cli("change-submit", "--key", "accept-" + run, *fence, "--upload", ids["upload"],
                        "--changeset", change, "--previous-version", "0", "--operations", ops_path)
@@ -225,6 +315,8 @@ def main():
     prep = subs.add_parser("prepare")
     for name in ("source", "git-commit", "path", "tenant", "repository"):
         prep.add_argument("--" + name, required=True)
+    prep.add_argument("--input", dest="inputs", action="append", default=[],
+                      help="One additional pinned, read-only root-level file needed by both tasks")
     prep.add_argument("--epoch", type=int, required=True)
     cap = subs.add_parser("capture")
     sub = subs.add_parser("submit")
@@ -245,6 +337,9 @@ def main():
         with os.fdopen(fd, "rb+") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             intent = load(args.state / "intent.json")
+            require(("version" not in intent and "input" not in intent)
+                    or (intent.get("version") == 2 and isinstance(intent.get("input"), dict) and intent["input"]),
+                    "unsupported early workspace journal version")
             result = capture(args.state, intent) if args.action == "capture" else submit(args, intent)
     print(json.dumps(result, sort_keys=True))
 

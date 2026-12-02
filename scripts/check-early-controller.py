@@ -48,7 +48,7 @@ def edit(directory, wanted):
     return monotonic_ns()
 
 
-def export(s, owner, bridge, binding, change, original, label):
+def export(s, owner, bridge, binding, change, original, label, unchanged=None):
     projection = uid()
     spec = {'changeset': change['changeset'], 'version': 1, 'title': 'Edit shared limit ' + label, 'ttl_seconds': 600}
     s.request(owner, 'projection_request', binding=binding, projection=projection, specification=spec)
@@ -62,6 +62,10 @@ def export(s, owner, bridge, binding, change, original, label):
     assert result['parent'] == original and result['commits'] == 2
     assert git(bare, 'diff', '--name-only', '-z', original, result['head']) == PATH.encode() + b'\0'
     assert git(bare, 'show', result['head'] + ':' + PATH) == EDITS[label]
+    if unchanged:
+        path, data = unchanged
+        assert git(bare, 'show', result['head'] + ':' + path) == data
+        assert git(bare, 'ls-tree', result['head'], '--', path) == git(bare, 'ls-tree', original, '--', path)
     return {'lane': label, 'changeset': change['changeset'], 'projected_git': result['head'],
             'original_git': original, 'files_and_history_git_fsck': True}
 
@@ -118,9 +122,7 @@ def git_control(source, original, root):
             'both_git_refs_saved_seconds': round((max(t for _, _, t in refs.values()) - started) / 1e9, 6)}
 
 
-def verify(binary, dsn, container, root):
-    repo, pack, bundle, state = (root / n for n in ('source', 'pack', 'source.bundle', 'tasks'))
-    commit = fixture(repo)
+def bootstrap(binary, dsn, root):
     s = Service(binary, root, uid())
     s.value('init', '--directory', root / 'state', '--database-url-file', dsn)
     s.admin('migrate')
@@ -130,6 +132,13 @@ def verify(binary, dsn, container, root):
     agent, agent_id = s.credential('controller', 'agent', ['read', 'workspace.write', 'change.write'], ttl=600)
     setup = {'version': 1, 'app_id': 7, 'client_id': 'Iv1_public_test', 'bridge': 'bridge', 'upstream':
              {'installation_id': 9, 'repository_id': 11, 'owner_id': 13, 'owner': 'example-org', 'name': 'demo'}}
+    return s, owner, bridge, agent, (owner_id, bridge_id, agent_id), setup
+
+
+def verify(binary, dsn, container, root):
+    repo, pack, bundle, state = (root / n for n in ('source', 'pack', 'source.bundle', 'tasks'))
+    commit = fixture(repo)
+    s, owner, bridge, agent, token_ids, setup = bootstrap(binary, dsn, root)
     binding = uid()
 
     def controller(*args, directory=state, check=True):
@@ -227,7 +236,7 @@ def verify(binary, dsn, container, root):
             proof.append(export(s, owner, bridge, binding, change, commit, name))
         assert proof[0]['projected_git'] != proof[1]['projected_git']
         done = monotonic_ns()
-    for token in (owner_id, bridge_id, agent_id):
+    for token in token_ids:
         s.admin('token-revoke', *s.scope, '--token-id', token)
 
     def seconds(mark):
@@ -249,16 +258,90 @@ def verify(binary, dsn, container, root):
             'changes': proof}
 
 
+def verify_readonly_input(binary, dsn, container, root):
+    """A separate, untimed native-admission and Git-export check on its own database."""
+    repo, pack, bundle = (root / n for n in ('source', 'pack', 'source.bundle'))
+    repo.mkdir()
+    git(repo, 'init', '--quiet', '--template=', '-b', 'main')
+    path, data = 'policy.json', b'{"a":20,"b":30}\n'
+    (repo / PATH).write_bytes(BASE)
+    (repo / path).write_bytes(data)
+    git(repo, 'add', '--all')
+    git(repo, 'commit', '--quiet', '-m', 'Pin policy and target')
+    commit = git(repo, 'rev-parse', 'HEAD').decode().strip()
+    s, owner, bridge, agent, token_ids, setup = bootstrap(binary, dsn, root)
+    binding = uid()
+
+    def controller(state, *args, check=True):
+        return run(sys.executable, '-I', CONTROLLER, *args, '--state', state, check=check,
+                   env={'PATH': os.defpath, 'LANG': 'C'})
+
+    def edited_pair(name):
+        state = root / name
+        controller(state, 'prepare', '--source', repo, '--git-commit', commit, '--path', PATH,
+                   '--input', path, '--tenant', TENANT, '--repository', s.repository, '--epoch', '1')
+        command = ('import json, pathlib, sys; label=sys.argv[1]; '
+                   'limits=json.loads(pathlib.Path("policy.json").read_text()); '
+                   'p=pathlib.Path("shared.txt"); assert p.read_bytes()==b"limit=10\\n"; '
+                   'p.write_text("limit=%d\\n" % limits[label])')
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(subprocess.run, [sys.executable, '-I', '-c', command, label],
+                                cwd=state / 'workspaces' / label, env={'PATH': os.defpath, 'LANG': 'C'},
+                                check=True, timeout=15) for label in EDITS]
+            for job in jobs:
+                job.result()
+        controller(state, 'capture')
+        shutil.rmtree(state / 'workspaces')
+        return state
+
+    journal = root / 'import.json'
+    try:
+        with s.serving(owner):
+            s.request(owner, 'bind', binding=binding, specification=setup)
+            allowed = s.client(owner, 'profile-put', '--key', uid(), *FENCE, '--path', PATH, '--path', path)['result']['profile_digest']
+            denied = s.client(owner, 'profile-put', '--key', uid(), *FENCE, '--path', PATH)['result']['profile_digest']
+            state = edited_pair('permitted')
+            omitted = edited_pair('omitted')
+            git(repo, 'bundle', 'create', bundle, 'refs/heads/main')
+            run(binary, 'git-import', '--packed', '--bundle', bundle, '--commit', 'git:sha1:' + commit, '--output', pack)
+            s.client(owner, 'source-import', *FENCE, '--pack', pack, '--state', journal)
+            submit = ('submit', '--treeharbor', binary, '--socket', s.socket, '--credential-file', agent,
+                      '--import-state', journal, '--pack', pack)
+            rejected = controller(omitted, *submit, '--profile-digest', denied, check=False)
+            assert rejected.returncode != 0 and not (omitted / 'a-operations.json').exists()
+            assert run('docker', 'exec', container, 'psql', '-XAtq', '-U', 'treeharbor_test', '-d', 'treeharbor_input',
+                       '-c', 'SELECT count(*) FROM th_changesets').stdout.strip() == b'0'
+            ids = json.loads((omitted / 'intent.json').read_bytes())['tasks']['a']
+            s.client(agent, 'api-run-close', '--key', uid(), *FENCE, '--run', ids['run'], '--generation', '1')
+            saved = json.loads(controller(state, *submit, '--profile-digest', allowed).stdout)
+            replay = json.loads(controller(state, *submit, '--profile-digest', allowed).stdout)
+            assert saved == replay and len({v['changeset'] for v in saved['changes']}) == 2
+            assert all(v['run_origin'] == 'external_api' and v['execution_observed'] is False for v in saved['changes'])
+            for directory in (state, omitted, repo, pack):
+                shutil.rmtree(directory)
+            bundle.unlink()
+            proof = [export(s, owner, bridge, binding, change, commit, label, unchanged=(path, data))
+                     for label, change in zip(EDITS, saved['changes'], strict=True)]
+    finally:
+        for token in token_ids:
+            s.admin('token-revoke', *s.scope, '--token-id', token)
+    return {'version': 1, 'binary': run(binary, '--version').stdout.decode().strip(), 'input': path, 'editable': PATH,
+            'omitted_input_rejected_before_acceptance': True, 'retry_returned_same_changes': True,
+            'input_blob_and_mode_preserved_in_both_git_exports': True, 'changes': proof}
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, required=True)
     parser.add_argument('--database-url-file', type=Path, required=True)
     parser.add_argument('--pg-container', required=True)
+    parser.add_argument('--readonly-input', action='store_true', help='Verify the separate two-file scenario')
     args = parser.parse_args()
     os.umask(0o077)
     assert os.getuid() != 0
     with tempfile.TemporaryDirectory(prefix='th-early-', dir='/tmp') as tmp:
-        result = verify(args.binary.resolve(strict=True), args.database_url_file.resolve(strict=True), args.pg_container, Path(tmp))
+        check = verify_readonly_input if args.readonly_input else verify
+        result = check(args.binary.resolve(strict=True), args.database_url_file.resolve(strict=True), args.pg_container, Path(tmp))
     print(json.dumps(result, indent=2))
-    if not result['both_edits_before_native_base_registered']:
+    if not args.readonly_input and not result['both_edits_before_native_base_registered']:
         sys.exit('Both changes survived, but an early completion was not observed on this runner.')

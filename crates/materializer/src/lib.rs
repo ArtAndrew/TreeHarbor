@@ -288,6 +288,7 @@ impl Materializer {
             .await?;
         let root = session.root().id();
         let result = async {
+            let mut reusable = BTreeMap::new();
             let stage = if let Some(seed) = source_seed.clone() {
                 let scope = request.scope.clone();
                 let (stage, cached) = tokio::task::spawn_blocking(move || {
@@ -297,15 +298,19 @@ impl Materializer {
                     (stage, cached)
                 })
                 .await?;
-                if let Some(cached) = cached {
-                    source_seed = None;
-                    return tokio::task::spawn_blocking(move || cached.replay(stage)).await?;
+                match cached {
+                    Some(seed::SeedRead::Exact(inputs)) => {
+                        source_seed = None;
+                        return tokio::task::spawn_blocking(move || inputs.replay(stage)).await?;
+                    }
+                    Some(seed::SeedRead::Blobs(blobs)) => reusable = blobs,
+                    None => (),
                 }
                 stage
             } else {
                 stage
             };
-            build_source(db, store, &session, stage).await
+            build_source(db, store, &session, stage, reusable).await
         }
         .await;
         let close = db.close_read_session(session).await;
@@ -374,7 +379,9 @@ async fn build_source(
     store: &ManagedStore,
     session: &ReadSession,
     mut stage: Stage,
+    reusable: BTreeMap<ObjectId, Vec<u8>>,
 ) -> Result<Stage> {
+    let reusable = Arc::new(reusable);
     let mut renewed = Instant::now();
     let (next_stage, mut source) = read_one(db, store, session, session.root(), stage).await?;
     stage = next_stage;
@@ -411,6 +418,35 @@ async fn build_source(
                 break;
             };
             groups.entry(task.node.id()).or_default().push(task);
+        }
+        if !reusable.is_empty() {
+            let cached = Arc::clone(&reusable);
+            (stage, groups) = tokio::task::spawn_blocking(move || -> Result<_> {
+                let started = Instant::now();
+                let mut missing = BTreeMap::new();
+                for (id, tasks) in groups {
+                    // Tasks come only from verified directories in the new root's read
+                    // session. The seed supplies bytes; names, modes and links always
+                    // come from this traversal. Charge each frontier object once.
+                    if let Some(bytes) = cached.get(&id)
+                        && tasks
+                            .iter()
+                            .all(|t| matches!(t.mode, EntryMode::File | EntryMode::Executable))
+                    {
+                        stage.charge_cached_blob(bytes.len())?;
+                        for task in tasks {
+                            stage.write_source(&task.path, task.mode, bytes)?;
+                            stage.stats.source_bytes_written -= bytes.len() as u64;
+                            stage.stats.local_bytes_copied += bytes.len() as u64;
+                        }
+                    } else {
+                        missing.insert(id, tasks);
+                    }
+                }
+                stage.stats.build_batches += started.elapsed();
+                Ok((stage, missing))
+            })
+            .await??;
         }
         let mut nodes: VecDeque<_> = groups.values().map(|v| v[0].node.clone()).collect();
         while !nodes.is_empty() {

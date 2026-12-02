@@ -185,6 +185,39 @@ def current_path(value):
     return absolute(value)
 
 
+def validate_task(a):
+    for key in ("agent", "task"):
+        if key in a:
+            require(isinstance(a[key], str) and re.fullmatch(r"[!-~]{1,128}", a[key]) and not a[key].startswith("-"), "config",
+                    "Agent and task identifiers must be 1–128 printable ASCII characters and cannot start with a dash or contain spaces.")
+    require(digest(a["runtime_profile"]) and isinstance(a["argv"], list) and 1 <= len(a["argv"]) <= 128
+            and absolute(a["argv"][0]) and all(isinstance(x, str) and "\0" not in x for x in a["argv"])
+            and sum(len(x.encode()) for x in a["argv"]) <= 60*1024, "config", "Invalid approved task.")
+    fields(a["selection"], ("replace", "delete", "exclude"))
+    require(a["selection"]["replace"] or a["selection"]["delete"], "config", "Select explicit task outputs.")
+    for paths in a["selection"].values():
+        require(isinstance(paths, list) and len(paths) <= 64 and len(set(paths)) == len(paths)
+                and all(isinstance(p, str) and 0 < len(p) <= 1024 and not p.startswith("/")
+                        and "\\" not in p and "\0" not in p and all(x not in ("", ".", "..") for x in p.split("/")) for p in paths),
+                "config", "Use explicit bounded repository-relative paths; no glob or shell expansion.")
+
+
+def validate_github(g):
+    fields(g, ("binding", "owner_credential", "publisher_credential", "app_config", "git", "base", "ttl_seconds", "pulls"))
+    require(identifier(g["binding"]) and integer(g["ttl_seconds"], 1, 3600), "config", "Invalid GitHub binding/deadline.")
+    require(all(absolute(g[k]) for k in ("owner_credential", "publisher_credential", "app_config", "git")),
+            "config", "Use absolute operator credential, App and Git paths.")
+    require(isinstance(g["base"], str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,127}", g["base"]),
+            "config", "Invalid GitHub base; Rust also validates the exact ref.")
+    fields(g["pulls"], ("A", "B"))
+    for item in g["pulls"].values():
+        fields(item, ("title", "body", "draft"))
+        require(isinstance(item["title"], str) and 0 < len(item["title"].encode()) <= 256
+                and item["title"].strip() == item["title"] and not any(ord(x) < 32 for x in item["title"])
+                and isinstance(item["body"], str) and len(item["body"].encode()) <= 8192 and "\0" not in item["body"]
+                and type(item["draft"]) is bool, "config", "Invalid explicit PR text/draft selection.")
+
+
 def validate(c):
     fields(c, ("version", "profile", "tenant", "repository", "epoch", "binary", "binary_sha256",
                       "socket", "service_config", "state", "engine_socket", "baseline", "agents", "wait"),
@@ -205,26 +238,17 @@ def validate(c):
     identities, keys = [], []
     for a in c["agents"]:
         fields(a, ("label", "workspace", "generation", "run", "seal", "changeset", "credential", "runtime_profile",
-                          "argv", "node", "prepared", "selection", "keys"))
+                          "argv", "node", "prepared", "selection", "keys"), ("agent", "task"))
+        validate_task(a)
         require(a["label"] in ("A", "B") and integer(a["generation"], 1, 2**63-1)
                 and all(identifier(a[k]) for k in ("workspace", "run", "seal", "changeset")), "config", "Invalid agent identities.")
         require(current_path(a["credential"]),
                 "config", "Use an absolute scoped credential path.")
-        require(digest(a["runtime_profile"]) and isinstance(a["argv"], list) and 1 <= len(a["argv"]) <= 128
-                and absolute(a["argv"][0]) and all(isinstance(x, str) and "\0" not in x for x in a["argv"])
-                and sum(len(x.encode()) for x in a["argv"]) <= 60*1024, "config", "Invalid approved task.")
         fields(a["node"], ("root", "storage", "slot", "credential"))
         require(absolute(a["node"]["root"]) and current_path(a["node"]["credential"])
                 and all(identifier(a["node"][k]) for k in ("storage", "slot")), "config", "Invalid assigned node.")
         fields(a["prepared"], ("path", "manifest"))
         require(all(absolute(x) for x in a["prepared"].values()), "config", "Pin the actual prepared path/manifest.")
-        fields(a["selection"], ("replace", "delete", "exclude"))
-        require(a["selection"]["replace"] or a["selection"]["delete"], "config", "Select explicit task outputs.")
-        for paths in a["selection"].values():
-            require(isinstance(paths, list) and len(paths) <= 64 and len(set(paths)) == len(paths)
-                    and all(isinstance(p, str) and 0 < len(p) <= 1024 and not p.startswith("/")
-                            and "\\" not in p and "\0" not in p and all(x not in ("", ".", "..") for x in p.split("/")) for p in paths),
-                    "config", "Use explicit bounded repository-relative paths; no glob or shell expansion.")
         fields(a["keys"], ("request", "seal", "accept"))
         require(all(isinstance(k, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", k) for k in a["keys"].values()), "config", "Save immutable product keys.")
         keys.extend(a["keys"].values())
@@ -250,19 +274,7 @@ def validate(c):
                 "config", "Selected capture needs the exact independently tested --seal binary pin.")
     if "github" in c:
         g = c["github"]
-        fields(g, ("binding", "owner_credential", "publisher_credential", "app_config", "git", "base", "ttl_seconds", "pulls"))
-        require(identifier(g["binding"]) and integer(g["ttl_seconds"], 1, 3600), "config", "Invalid GitHub binding/deadline.")
-        require(all(absolute(g[k]) for k in ("owner_credential", "publisher_credential", "app_config", "git")),
-                "config", "Use absolute operator credential, App and Git paths.")
-        require(isinstance(g["base"], str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,127}", g["base"]),
-                "config", "Invalid GitHub base; Rust also validates the exact ref.")
-        fields(g["pulls"], ("A", "B"))
-        for item in g["pulls"].values():
-            fields(item, ("title", "body", "draft"))
-            require(isinstance(item["title"], str) and 0 < len(item["title"].encode()) <= 256
-                    and item["title"].strip() == item["title"] and not any(ord(x) < 32 for x in item["title"])
-                    and isinstance(item["body"], str) and len(item["body"].encode()) <= 8192 and "\0" not in item["body"]
-                    and type(item["draft"]) is bool, "config", "Invalid explicit PR text/draft selection.")
+        validate_github(g)
         protected = [g[k] for k in ("owner_credential", "publisher_credential", "app_config")]
         execution_credentials = [a["credential"] for a in c["agents"]] + [a["node"]["credential"] for a in c["agents"]]
         require(len(set(protected)) == 3 and not set(protected).intersection(execution_credentials),
@@ -322,7 +334,8 @@ def configure(settings_path, receipts, destination):
         config["capture_worker"] = {"version": 1, "mode": "selected-seal-v1", "verified_binary_sha256": config["binary_sha256"]}
     require(isinstance(settings["agents"], list) and len(settings["agents"]) == 2, "config", "Supply settings for agents A and B.")
     for choices in settings["agents"]:
-        fields(choices, ("label", "workspace", "credential", "node", "runtime_profile", "argv", "selection"))
+        fields(choices, ("label", "workspace", "credential", "node", "runtime_profile", "argv", "selection"),
+               ("agent", "task"))
         label = choices["label"]
         require(label in ("A", "B") and identifier(choices["workspace"]), "config", "Select the exact workspace for A and B.")
         ready = saved_receipt(receipts, f"{label}-prepared.json")
@@ -451,7 +464,8 @@ class Pair:
         for a in self.c["agents"]:
             argv = ["run-request", "--key", a["keys"]["request"], "--authority", "connected", "--epoch", self.c["epoch"],
                     "--run", a["run"], "--workspace", a["workspace"], "--generation", a["generation"],
-                    "--profile-digest", a["runtime_profile"], "--agent", "reference-" + a["label"], "--task", "reference-" + a["label"], "--", *a["argv"]]
+                    "--profile-digest", a["runtime_profile"], "--agent", a.get("agent", "reference-" + a["label"]),
+                    "--task", a.get("task", "reference-" + a["label"]), "--", *a["argv"]]
             v = self.mutation(a, "request", a["keys"]["request"], argv, "run.request.v1")
             self.requested_receipt(a, v)
             self.status(a)

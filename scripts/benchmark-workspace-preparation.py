@@ -27,6 +27,7 @@ parser.add_argument('--database-url-file', type=Path,
                     help='private file containing a disposable PostgreSQL connection string')
 parser.add_argument('--connected-fixture', type=Path, help=argparse.SUPPRESS)
 parser.add_argument('--repository', required=True, type=Path, help='local Git fixture repository')
+parser.add_argument('--read-path', help='tracked regular file for the timed first read on both revisions')
 parser.add_argument('--revision', required=True, help='exact commit to capture')
 parser.add_argument('--next-revision', help='also test a direct child, then return to the first revision on the same node')
 parser.add_argument('--packed-git-import', action='store_true',
@@ -506,7 +507,8 @@ with tempfile.TemporaryDirectory(prefix='th-import-') as tmp, ExitStack() as pla
                         imports[revision] = import_revision(revision)
                     native_revision = imports[revision]['native_revision']
                 fixture, _ = fixture_by_revision[revision]
-                useful = next((f for f in fixture['files'] if f['mode'] in ('100644', '100755')), None)
+                useful = next((f for f in fixture['files'] if f['mode'] in ('100644', '100755')
+                               and (args.read_path is None or f['path'] == args.read_path)), None)
                 if useful is None:
                     raise RuntimeError('fixture needs at least one regular file for the useful read')
                 expected_history = git('-C', mirror, 'rev-list', revision) if connected or rotation else None
@@ -575,7 +577,7 @@ with tempfile.TemporaryDirectory(prefix='th-import-') as tmp, ExitStack() as pla
             'platform':platform.platform(),'machine':platform.machine(),'logical_cpus':os.cpu_count(),
             'git_version':git('--version').decode().strip(),
             'postgres_version':connected['postgres_version'] if connected else sql('SHOW server_version').decode().strip(),
-            'tracked_files':len(fixture['files']),'logical_file_bytes':fixture_bytes,
+            'first_read_path':useful['path'], 'tracked_files':len(fixture['files']),'logical_file_bytes':fixture_bytes,
             'iterations':args.iterations,'concurrency':args.concurrency,'random_seed':args.seed,
             'git_checkout_workers':args.git_checkout_workers,
             'treeharbor_placement':'overlay-on-guarded-ext4' if args.cow_driver else ('guarded-ext4' if slots else 'node-directory'),
@@ -602,6 +604,10 @@ with tempfile.TemporaryDirectory(prefix='th-import-') as tmp, ExitStack() as pla
             if args.cow_max_images is not None:
                 lower = {image for mount in source_volumes for image in (mount / 'source/images').glob('*/image')}
                 report['treeharbor_source_max_images'] = args.cow_max_images
+                report['treeharbor_revision_seed_enabled'] = os.environ.get('TREEHARBOR_EXPERIMENTAL_COW_REVISION_SEED') == '1'
+                report['setup']['treeharbor_revision_seed_allocated_bytes'] = sum(
+                    allocated(seed, exclude_git=False) for mount in source_volumes
+                    if (seed := mount / 'source' / 'revision-seed-v1').is_dir())
             report['setup']['treeharbor_lower_image_count'] = len(lower)
             report['setup']['treeharbor_lower_allocated_bytes'] = sum(allocated(path, exclude_git=False) for path in lower)
             report['treeharbor_source_placement'] = 'dedicated-ext4' if source_volumes else 'node-parent-filesystem'
