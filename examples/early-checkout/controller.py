@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -187,10 +188,67 @@ def stopped_file(path):
     return data, stat.S_IMODE(status.st_mode)
 
 
+def full_tree_workspace():
+    path = Path(__file__).resolve().parents[1] / "early-tree/workspace.py"
+    spec = importlib.util.spec_from_file_location("treeharbor_early_tree", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def tree_edit(state, label, path):
+    """The operator has stopped all writers. Only the declared file may be copied up."""
+    upper = state / "upper" / label
+    lower = state / "lower"
+    view = state / "workspaces" / label
+    for part in path.split("/"):
+        require(stat.S_ISDIR(upper.lstat().st_mode) and set(os.listdir(upper)) == {part},
+                "overlay contains changes outside the declared file")
+        require(stat.S_ISDIR(view.lstat().st_mode) and set(os.listdir(view)) == set(os.listdir(lower))
+                and stat.S_IMODE(view.stat().st_mode) == stat.S_IMODE(lower.stat().st_mode),
+                "workspace directory differs from the pinned tree")
+        # Redirects and opaque directories can substitute or hide lower files
+        # without leaving an ordinary entry for each affected path in the upper.
+        require(not any(name.endswith((".overlay.redirect", ".overlay.opaque"))
+                        for name in os.listxattr(upper)), "redirected or opaque workspace directory")
+        upper, lower, view = upper / part, lower / part, view / part
+    require(stat.S_ISREG(upper.lstat().st_mode), "expected a regular edited file in the overlay")
+    return stopped_file(view)
+
+
+def capture_seal(intent, files):
+    body = json.dumps({"intent": intent, "files": files}, sort_keys=True, separators=(",", ":")).encode()
+    return {"version": 1, "sha256": hashlib.sha256(body).hexdigest()}
+
+
+def read_captured(state, intent):
+    target = state / "captured"
+    files = load(target / "files.json")
+    if intent.get("version") == 3:
+        require(set(files) == set(LABELS) and load(target / "sealed.json") == capture_seal(intent, files),
+                "capture does not match this pair of tasks")
+        for label in LABELS:
+            data, _ = stopped_file(target / label)
+            require(files[label].get("mode") in ("100644", "100755")
+                    and hashlib.sha256(data).hexdigest() == files[label].get("sha256"), "damaged capture")
+        # The first process could have stopped between rename and fsync.
+        syncdir(state)
+    return files
+
+
 def capture(state, intent):
     target = state / "captured"
     if target.exists():
-        return load(target / "files.json")
+        return read_captured(state, intent)
+    tree = intent.get("version") == 3
+    if tree:
+        workspace = full_tree_workspace()
+        workspace.repo_path(intent["path"].encode())
+        workspace.verify_lower(state, intent)
+        original, mode = stopped_file(state / "lower" / intent["path"])
+        require(hashlib.sha256(original).hexdigest() == intent["preimage_sha256"]
+                and intent["mode"] == ("100755" if mode & stat.S_IXUSR else "100644"),
+                "declared preimage differs from the pinned file")
     metadata = {}
     context = intent.get("input")
     names = {intent["path"]}
@@ -202,19 +260,26 @@ def capture(state, intent):
         for label in LABELS:
             directory = state / "workspaces" / label
             private_dir(directory)
-            require(set(os.listdir(directory)) == names, "unexpected added or removed file")
+            if tree:
+                workspace.verify_mount(state, label)
+                data, file_mode = tree_edit(state, label, intent["path"])
+            else:
+                require(set(os.listdir(directory)) == names, "unexpected added or removed file")
+                data, file_mode = stopped_file(directory / intent["path"])
             if context:
                 input_bytes, input_mode = stopped_file(directory / context["path"])
                 expected_mode = 0o500 if context["mode"] == "100755" else 0o400
                 require(input_mode == expected_mode and hashlib.sha256(input_bytes).hexdigest() == context["preimage_sha256"],
                         "read-only input content or permissions changed")
-            data, file_mode = stopped_file(directory / intent["path"])
             mode = "100755" if file_mode & stat.S_IXUSR else "100644"
             digest = hashlib.sha256(data).hexdigest()
             require((digest, mode) != (intent["preimage_sha256"], intent["mode"]), "task made no change")
             metadata[label] = {"mode": mode, "sha256": digest}
             save(stage / label, data)
-        require(metadata["a"] != metadata["b"], "fixture requires two distinct edits")
+        if tree:
+            save_json(stage / "sealed.json", capture_seal(intent, metadata))
+        else:
+            require(metadata["a"] != metadata["b"], "fixture requires two distinct edits")
         save_json(stage / "files.json", metadata)
         stage.rename(target)
         syncdir(state)
@@ -241,12 +306,14 @@ def submit(args, intent):
            authority="connected", epoch=intent["epoch"], commit=manifest["commit"],
            pack_fingerprint=fingerprint)
     context = intent.get("input")
-    original = (state / ("editable-original" if context else "original")).read_bytes()
+    tree = intent.get("version") == 3
+    preimage_name = "tree-original" if tree else ("editable-original" if context else "original")
+    original = (state / preimage_name).read_bytes()
     require(hashlib.sha256(original).hexdigest() == intent["preimage_sha256"], "damaged local preimage")
     if context:
         input_bytes = (state / "input").read_bytes()
         require(hashlib.sha256(input_bytes).hexdigest() == context["preimage_sha256"], "damaged local input")
-    captured = load(state / "captured" / "files.json")
+    captured = read_captured(state, intent)
     admission = {"base": base, "snapshot": snapshot, "profile": args.profile_digest}
     bound = state / "admission.json"
     if bound.exists():
@@ -274,6 +341,8 @@ def submit(args, intent):
     registered = cli("profile-get", "--profile-digest", args.profile_digest)
     expect(registered, profile_digest=args.profile_digest)
     profile = registered["profile"]
+    if tree:
+        require(profile == {"kind": "full"}, "full-tree workspaces require a full delivery profile")
     if profile != {"kind": "full"}:
         # The controller only projects root files. Their sparse selectors must
         # therefore be exact. A repository reader can fetch paths outside them.
@@ -316,7 +385,8 @@ def submit(args, intent):
         closed = cli("api-run-close", "--key", "close-" + run, *fence, "--run", run, "--generation", "1")
         expect(closed, workspace=ws, run=run, state="deleted", run_state="closed")
         changes.append(dict(accepted, workspace=ws))
-    require(changes[0]["result_snapshot"] != changes[1]["result_snapshot"], "identical result snapshots")
+    if not tree:
+        require(changes[0]["result_snapshot"] != changes[1]["result_snapshot"], "identical result snapshots")
     return {"git_revision": intent["git_revision"], "base": base, "snapshot": snapshot, "changes": changes}
 
 
@@ -349,7 +419,8 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX)
             intent = load(args.state / "intent.json")
             require(("version" not in intent and "input" not in intent)
-                    or (intent.get("version") == 2 and isinstance(intent.get("input"), dict) and intent["input"]),
+                    or (intent.get("version") == 2 and isinstance(intent.get("input"), dict) and intent["input"])
+                    or (intent.get("version") == 3 and "input" not in intent and "git_tree" in intent),
                     "unsupported early workspace journal version")
             result = capture(args.state, intent) if args.action == "capture" else submit(args, intent)
     print(json.dumps(result, sort_keys=True))

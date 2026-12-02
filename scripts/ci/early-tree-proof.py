@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Compare full workspaces from one local Git mirror and recover two real changes after an import fault."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import signal
+import subprocess
+import sys
+from threading import Event
+from time import monotonic, sleep
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS))
+from ci.recovery_host import FENCE, TENANT, git, run, uid
+
+bootstrap = runpy.run_path(str(SCRIPTS / 'check-early-controller.py'))['bootstrap']
+REV = 'd170e13a3236e025dbddb0c6deed8d708a02e0e1'
+TARGET = 'crates/service/src/main.rs'
+SECOND = 'Cargo.toml'
+LANES = ('a', 'b')
+ENV = {'PATH': os.defpath, 'LANG': 'C', 'GIT_CONFIG_NOSYSTEM': '1',
+       'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_TERMINAL_PROMPT': '0'}
+
+
+def elapsed(start):
+    return round(monotonic() - start, 6)
+
+
+def edited(base, lane):
+    return base + ('\n// Full-tree acceptance edit ' + lane + '\n').encode()
+
+
+def write_pair(workspaces, base, other, start):
+    # Trusted fixture tasks read a second file and edit the same nested file differently.
+    # Ordinary writes to the workspace are timed separately from durable persistence.
+    def edit(lane):
+        directory = Path(workspaces[lane])
+        assert (directory / SECOND).read_bytes() == other
+        target = directory / TARGET
+        assert target.read_bytes() == base
+        target.write_bytes(edited(base, lane))
+        assert target.read_bytes() == edited(base, lane)
+        return elapsed(start)
+
+    with ThreadPoolExecutor(2) as pool:
+        return dict(zip(LANES, pool.map(edit, LANES)))
+
+
+def verify_commit(repo, ref, original, lane):
+    head = git(repo, 'rev-parse', ref).decode().strip()
+    assert git(repo, 'show', '-s', '--format=%P', head).decode().strip() == REV
+    assert git(repo, 'diff', '--name-only', '-z', REV, head) == TARGET.encode() + b'\0'
+    assert git(repo, 'show', head + ':' + TARGET) == edited(original, lane)
+    assert git(repo, 'ls-tree', REV, '--', TARGET).split()[0] == git(repo, 'ls-tree', head, '--', TARGET).split()[0]
+    return head
+
+
+def git_control(mirror, root, base, other):
+    root.mkdir()
+    workspaces = {lane: root / lane for lane in LANES}
+    refs = {lane: 'control-' + root.name + '-' + lane for lane in LANES}
+    start = monotonic()
+
+    def command(directory, *argv):
+        return run('git', '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=CI fixture',
+                   '-c', 'user.email=ci@example.invalid', '-c', 'core.fsync=all', '-c', 'core.fsyncMethod=fsync',
+                   '-C', directory, *argv, env=ENV)
+
+    def add(lane):
+        command(mirror, 'worktree', 'add', '--quiet', '-b', refs[lane], workspaces[lane], REV)
+
+    def save(lane):
+        command(workspaces[lane], 'add', '--', TARGET)
+        command(workspaces[lane], 'commit', '--quiet', '-m', 'Retain independent source edit ' + lane)
+
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(add, LANES))
+        ready = elapsed(start)
+        writes = write_pair(workspaces, base, other, start)
+        list(pool.map(save, LANES))
+    saved = elapsed(start)
+    for work in workspaces.values():
+        command(mirror, 'worktree', 'remove', work)
+    cleaned = elapsed(start)
+    refs_after_cleanup = {lane: verify_commit(mirror, refs[lane], base, lane) for lane in LANES}
+    git(mirror, 'fsck', '--full', '--strict')
+    return {'workspaces_ready_s': ready, 'write_s': writes, 'both_commits_saved_s': saved,
+            'cleanup_s': round(cleaned - saved, 6), 'total_through_cleanup_s': cleaned,
+            'verified_retained_commits': refs_after_cleanup}
+
+
+def pack(mirror, directory, binary, start):
+    bundle = directory / 'source.bundle'
+    git(mirror, 'bundle', 'create', bundle, 'refs/heads/main')
+    bundled = elapsed(start)
+    output = directory / 'pack'
+    run(binary, 'git-import', '--packed', '--bundle', bundle, '--commit', 'git:sha1:' + REV,
+        '--output', output, env=ENV, timeout=360)
+    return {'bundle_s': bundled, 'bundle_and_conversion_s': elapsed(start), 'bundle_bytes': bundle.stat().st_size}
+
+
+def import_command(service, owner):
+    return [service.binary, 'client', '--socket', service.socket, '--credential-file', owner, 'source-import',
+            *FENCE, '--pack', service.root / 'pack', '--state', service.root / 'import.json']
+
+
+def service_for(binary, directory, database):
+    directory.mkdir()
+    dsn = directory / 'db.url'
+    dsn.write_text('host=/var/run/th-early-ci-pg user=treeharbor_test dbname=' + database + '\n')
+    return bootstrap(binary, dsn, directory)
+
+
+def old_receipt(binary, mirror, directory):
+    s, owner, _, _, tokens, _ = service_for(binary, directory, 'previous')
+    try:
+        with s.serving(owner):
+            start = monotonic()
+            result = pack(mirror, directory, binary, start)
+            value = json.loads(run(*import_command(s, owner), timeout=420, env=s.env).stdout)['result']
+            result.update(receipt_s=elapsed(start), registered_revision=value['revision'])
+        return result
+    finally:
+        for token in tokens:
+            s.admin('token-revoke', *s.scope, '--token-id', token)
+
+
+def counts(container):
+    sql = ('SELECT (SELECT count(*) FROM th_source_upload_items WHERE complete),'
+           '(SELECT count(*) FROM th_bases),(SELECT count(*) FROM th_agent_runs),'
+           '(SELECT count(*) FROM th_changesets),(SELECT count(*) FROM th_change_versions)')
+    raw = run('docker', 'exec', container, 'psql', '-XAtq', '-v', 'ON_ERROR_STOP=1', '-U', 'treeharbor_test',
+              '-d', 'treeharbor_test', '-c', sql).stdout
+    return dict(zip(('complete_items', 'bases', 'runs', 'changes', 'versions'), map(int, raw.strip().split(b'|')), strict=True))
+
+
+def interrupt(s, owner, mirror, container, start, capture_done):
+    timings = pack(mirror, s.root, s.binary, start)
+    with subprocess.Popen(import_command(s, owner), env=s.env, stdout=subprocess.PIPE) as proc:
+        try:
+            deadline = monotonic() + 180
+            while proc.poll() is None and monotonic() < deadline:
+                observation = counts(container)
+                if observation['complete_items'] and not observation['bases']:
+                    proc.send_signal(signal.SIGSTOP)
+                    if not capture_done.wait(timeout=40):
+                        raise RuntimeError('Writers did not complete and seal the capture before the import fault')
+                    proc.kill()
+                    assert proc.wait(timeout=10) == -signal.SIGKILL
+                    assert (s.root / 'import.json').is_file()
+                    after = counts(container)
+                    assert after['complete_items'] and not after['bases'] and not after['changes']
+                    return {**timings, 'sigkill_s': elapsed(start), 'exit_signal': 'SIGKILL', 'after_kill': after}
+                sleep(0.15)
+            raise RuntimeError('Did not interrupt an actual partially accepted import before the base receipt')
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=10)
+
+
+def export_both(s, owner, bridge, binding, changes, original):
+    proof = []
+    for lane, change in zip(LANES, changes, strict=True):
+        projection = uid()
+        s.request(owner, 'projection_request', binding=binding, projection=projection, specification={
+            'changeset': change['changeset'], 'version': 1, 'title': 'Retain nested edit ' + lane, 'ttl_seconds': 600})
+        args = ('--socket', s.socket, '--projection', projection, '--epoch', '1')
+        prepared = s.value('github', 'prepare', *args, '--credential-file', owner, '--key', uid(), timeout=240)['result']
+        assert prepared['snapshot'] == change['result_snapshot'] and prepared['changeset'] == change['changeset']
+        archive, output, bare = [s.root / uid() for _ in range(3)]
+        s.value('github', 'export', *args, '--credential-file', bridge, '--output', archive, timeout=240)
+        run(s.binary, 'git-export', '--git', '/usr/bin/git', '--pack', archive, '--output', output, timeout=240)
+        git(s.root, 'clone', '--bare', '--quiet', output / 'history.bundle', bare)
+        git(bare, 'fsck', '--strict', '--full')
+        head = verify_commit(bare, 'refs/heads/main', original, lane)
+        proof.append({'lane': lane, 'git_head': head, 'git_parent': REV, 'change': change['changeset'],
+                      'run': change['run'], 'workspace': change['workspace'], 'version': change['version'],
+                      'snapshot': change['result_snapshot'], 'sha256': hashlib.sha256(edited(original, lane)).hexdigest()})
+    assert len({item['git_head'] for item in proof}) == 2
+    return proof
+
+
+def trial(args, mirror, base, other):
+    s, owner, bridge, agent, tokens, setup = service_for(args.binary, args.root / 'new', 'treeharbor_test')
+    state, binding = s.root / 'pair', uid()
+    def tool(example, action, *argv):
+        command = args.examples / example / ('workspace.py' if example == 'early-tree' else 'controller.py')
+        return json.loads(run(sys.executable, '-IB', command, action, '--state', state, *argv,
+                              env=ENV, timeout=240).stdout)
+
+    try:
+        with s.serving(owner):
+            profile = s.client(owner, 'profile-put', '--key', uid(), *FENCE, '--full')['result']['profile_digest']
+            s.request(owner, 'bind', binding=binding, specification=setup)
+            assert counts(args.pg_container)['bases'] == 0
+            start = monotonic()
+            capture_done = Event()
+            with ThreadPoolExecutor(1) as pool:
+                importer = pool.submit(interrupt, s, owner, mirror, args.pg_container, start, capture_done)
+                pair = tool('early-tree', 'prepare', '--source', mirror, '--git-commit', REV, '--path', TARGET,
+                            '--tenant', TENANT, '--repository', s.repository, '--epoch', '1')
+                ready = elapsed(start)
+                writes = write_pair(pair['workspaces'], base, other, start)
+                before = counts(args.pg_container)
+                assert before['bases'] == before['changes'] == 0
+                records = tool('early-checkout', 'capture')
+                capture = elapsed(start)
+                for lane in LANES:
+                    assert records[lane]['sha256'] == hashlib.sha256(edited(base, lane)).hexdigest()
+                capture_done.set()
+                tool('early-tree', 'detach')
+                # The kernel creates privileged OverlayFS workdirs. Delete only the five disposable
+                # layer paths after proving their mountpoints have been detached.
+                layers = [state / name for name in ('lower', 'base', 'upper', 'work', 'workspaces')]
+                mounts = {row.split()[4] for row in Path('/proc/self/mountinfo').read_text().splitlines()}
+                assert not any(m == str(state) or m.startswith(str(state) + '/') for m in mounts)
+                run('sudo', '-n', 'rm', '-rf', '--', *layers)
+                assert all(not path.exists() for path in layers)
+                detached = elapsed(start)
+                fault = importer.result()
+        with s.serving(owner):
+            assert records == tool('early-checkout', 'capture')
+            for lane in LANES:
+                assert (state / 'captured' / lane).read_bytes() == edited(base, lane)
+            resumed = json.loads(run(*import_command(s, owner), env=s.env, timeout=420).stdout)['result']
+            admitted = elapsed(start)
+            submit = ('--treeharbor', s.binary, '--socket', s.socket, '--credential-file', agent, '--pack', s.root/'pack',
+                      '--import-state', s.root/'import.json', '--profile-digest', profile)
+            saved = tool('early-checkout', 'submit', *submit)
+            accepted = elapsed(start)
+            assert saved['base'] == resumed['revision'] and saved['git_revision'] == 'git:sha1:' + REV
+            for field in ('changeset', 'run', 'workspace', 'result_snapshot'):
+                assert len({change[field] for change in saved['changes']}) == 2
+            for change in saved['changes']:
+                assert change['base_revision'] == saved['base'] and change['version'] == 1
+                assert s.client(agent, 'api-run-status', '--run', change['run'])['result']['state'] == 'closed'
+            assert tool('early-checkout', 'submit', *submit) == saved
+            after = counts(args.pg_container)
+            assert after['bases'] == 1 and after['runs'] == after['changes'] == after['versions'] == 2
+            for path in (state, s.root / 'pack'):
+                shutil.rmtree(path)
+            (s.root / 'source.bundle').unlink()
+            cleaned = elapsed(start)
+            proof = export_both(s, owner, bridge, binding, saved['changes'], base)
+        return {'workspaces_ready_s': ready, 'write_s': writes, 'capture_s': capture,
+                'workspace_cleanup_s': round(detached - capture, 6), 'layers_deleted_at_s': detached,
+                'native_counts_after_both_writes': before, 'fault': fault, 'resumed_source_receipt_s': admitted,
+                'both_changesets_saved_s': accepted, 'replay_and_remove_capture_completed_s': cleaned,
+                'after_replay': after, 'both_exports_verified_s': elapsed(start), 'exports': proof}
+    finally:
+        for token in tokens:
+            s.admin('token-revoke', *s.scope, '--token-id', token)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('root', 'examples', 'binary', 'previous-binary', 'source', 'output'):
+        parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--pg-container', required=True)
+    args = parser.parse_args()
+    os.umask(0o077)
+    # The runner supplies a fresh private root and an already local public checkout.
+    start = monotonic()
+    mirror = args.root / 'mirror.git'
+    git(args.root, 'init', '--bare', '--quiet', '--template=', '-b', 'main', mirror)
+    git(mirror, 'fetch', '--quiet', '--no-tags', args.source, REV + ':refs/heads/main')
+    common = elapsed(start)
+    base, other = (git(mirror, 'show', REV + ':' + path) for path in (TARGET, SECOND))
+    report = {'pinned_git': REV, 'path': TARGET, 'simultaneous_workspaces': 2,
+              'fixture_commits': int(git(mirror, 'rev-list', '--count', REV)),
+              'fixture_files': git(mirror, 'ls-tree', '-rz', REV).count(b'\0'),
+              'common_local_mirror_s': common, 'git': run('git', '--version').stdout.decode().strip(),
+              'previous_core': run(args.previous_binary, '--version').stdout.decode().strip(),
+              'candidate_core': run(args.binary, '--version').stdout.decode().strip()}
+    report['git_before'] = git_control(mirror, args.root / 'before', base, other)
+    print('Two Git worktrees retained and verified before trial', flush=True)
+    report['previous_full_native_earliest_possible_edit'] = old_receipt(args.previous_binary, mirror, args.root / 'old')
+    print('Previous full native import measured', flush=True)
+    report['early_full_tree'] = trial(args, mirror, base, other)
+    report['git_after'] = git_control(mirror, args.root / 'after', base, other)
+    report['conditions'] = ('Single runner, local Git source, warm OS page cache, empty private database and '
+                            'object store per TreeHarbor trial. Mirror preparation is reported separately. Git controls use '
+                            'two full linked worktrees with durable branch commits. The old native number ends at its '
+                            'clean import receipt; the new durable number includes one deliberate crash, restart and cleanup. '
+                            'Network fetch, deployment and builds are outside the timed intervals.')
+    args.output.write_text(json.dumps(report, indent=2) + '\n')
+    print(json.dumps(report, indent=2))
+
+
+if __name__ == '__main__':
+    main()
