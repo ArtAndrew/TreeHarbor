@@ -17,12 +17,34 @@ if test "$(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft 2>
     gh release download "$tag" --repo "$repo" --dir "$downloads" \
         -p "$stem.tar.gz" -p "$stem.tar.gz.sha256" -p "$stem.provenance.sigstore.json"
 else
-    runs=$(gh api "repos/$repo/actions/workflows/$workflow/runs?branch=$tag&event=workflow_dispatch&status=success&per_page=30")
-    read -r run attempt < <(jq -er --arg sha "$source" --arg tag "$tag" --arg repo "$repo" '
-      [.workflow_runs[] | select(.head_sha==$sha and .head_branch==$tag and .head_repository.full_name==$repo
-         and .path==".github/workflows/release-provenance.yml" and .conclusion=="success")]
-      | max_by(.id) | select(.!=null) | [.id,.run_attempt] | @tsv' <<<"$runs")
+    actions_api() { gh api -H 'X-GitHub-Api-Version: 2026-03-10' "$1"; }
+    signed_run() {
+        jq -r --arg sha "$source" --arg tag "$tag" --arg repo "$repo" --arg path ".github/workflows/$workflow" '
+          (.workflow_runs // [.]) | map(select(.head_sha==$sha and .head_branch==$tag and .event=="workflow_dispatch"
+            and .path==$path and .status=="completed" and .conclusion=="success"
+            and .repository.full_name==$repo and .head_repository.full_name==$repo
+            and .repository.id>0 and .head_repository.id==.repository.id))
+          | max_by(.id) | select(.!=null) | [.id,.run_attempt] | @tsv'
+    }
+    listing="repos/$repo/actions/workflows/$workflow/runs"
+    selected=$(actions_api "$listing?branch=$tag&event=workflow_dispatch&status=success&per_page=30" | signed_run)
+    # The filtered index can also return an older success for the same tag.
+    # Compare the newest visible match from the workflow's unfiltered history.
+    for query in 'per_page=100' 'per_page=100&page=2' 'per_page=100&page=3'; do
+        page=$(actions_api "$listing?$query")
+        recent=$(signed_run <<<"$page")
+        if [[ -n "$recent" ]]; then
+            read -r recent_id _ <<<"$recent"
+            read -r filtered_id _ <<<"$selected"
+            if (( recent_id > ${filtered_id:-0} )); then selected=$recent; fi
+            break
+        fi
+        if jq -e '(.workflow_runs | length) < 100' <<<"$page" >/dev/null; then break; fi
+    done
+    [[ -n "$selected" ]] || { printf 'No successful signing run found for %s at %s\n' "$tag" "$source" >&2; exit 1; }
+    read -r run attempt <<<"$selected"
     [[ "$run" =~ ^[1-9][0-9]*$ && "$attempt" =~ ^[1-9][0-9]*$ ]]
+    test "$(actions_api "repos/$repo/actions/runs/$run" | signed_run)" = "$selected"
     gh run download "$run" --repo "$repo" --dir "$downloads" \
         --name "treeharbor-alpha-signed-$run-$attempt-$arch-$source"
 fi
