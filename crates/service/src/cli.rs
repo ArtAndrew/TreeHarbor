@@ -616,6 +616,11 @@ enum Agent {
         #[arg(long)]
         candidate: Uuid,
     },
+    /// Save or retrieve a Git-pinned pair before its native history is imported.
+    EarlyChange {
+        #[arg(long)]
+        request: PathBuf,
+    },
     RepositoryInfo,
     /// Configure or inspect a Connected GitHub binding using private JSON.
     Github {
@@ -1124,7 +1129,8 @@ impl Agent {
             Self::ChangeAbort { mutation, upload } => {
                 json!({"method":"change_abort","key":mutation.key,"authority":Authority::from(mutation.authority).as_str(),"epoch":mutation.epoch,"upload":upload.to_string()})
             }
-            Self::SourceExport { .. }
+            Self::EarlyChange { .. }
+            | Self::SourceExport { .. }
             | Self::GitExport { .. }
             | Self::HandoffVerify { .. }
             | Self::History { .. }
@@ -1534,6 +1540,17 @@ pub async fn run(cli: Cli) -> Result<bool> {
             };
             let credential = Credential::load(&credential_file)?;
             let action = match action {
+                Agent::EarlyChange { request } => {
+                    let reply = client::early_change(
+                        endpoint.local_socket()?,
+                        &credential,
+                        &request,
+                        Duration::from_millis(timeout_ms),
+                    )
+                    .await?;
+                    println!("{}", reply.body);
+                    return Ok(reply.status.is_success());
+                }
                 Agent::RestoreVerifySource {
                     key,
                     epoch,

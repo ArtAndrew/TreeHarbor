@@ -37,9 +37,13 @@ for ((i=0; i<120; i++)); do
 done
 test "$i" -lt 120
 printf 'host=%s/pg user=treeharbor_test dbname=treeharbor_test\n' "$root" > "$root/database.url"
-printf '#!/bin/sh\nexec /usr/bin/docker exec -i -e PGDATABASE -e PGUSER -e PGPASSWORD %s %s "$@"\n' \
-    "$pg" "$tool" > "$root/$tool"
-chmod 0700 "$root/$tool"
+tools=("$tool")
+if [[ "$phase" == upgrade ]]; then tools+=(pg_restore); fi
+for executable in "${tools[@]}"; do
+    printf '#!/bin/sh\nexec /usr/bin/docker exec -i -e PGDATABASE -e PGUSER -e PGPASSWORD %s %s "$@"\n' \
+        "$pg" "$executable" > "$root/$executable"
+    chmod 0700 "$root/$executable"
+done
 sudo -n unshare "${network[@]}" --uts -- /bin/sh -ec '
     /usr/bin/hostname localhost
     user=$1 pg=$2 scratch=$3

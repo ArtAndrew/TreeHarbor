@@ -20,6 +20,10 @@ on:
         default: v0.1.39-alpha.1
         required: true
         type: string
+      migrate_schema:
+        description: Restore with donor, migrate candidate schema, roll back from donor backup
+        type: boolean
+        default: false
       public_scope:
         description: Public Git history to restore from the acceptance repository
         type: choice
@@ -38,6 +42,7 @@ concurrency:
 env:
   PREVIOUS_TAG: ${{ inputs.previous || 'v0.1.38-alpha.1' }}
   CANDIDATE_TAG: ${{ inputs.candidate || 'v0.1.39-alpha.1' }}
+  MIGRATE_SCHEMA: ${{ inputs.migrate_schema || false }}
   PUBLIC_SCOPE: ${{ inputs.public_scope || 'repository' }}
 jobs:
   source:
@@ -104,14 +109,18 @@ jobs:
           tar -xf connected-backup.tar -C restored
       - name: Recover both edits, restart the service and reopen with the previous version
         run: |
+          flags=()
+          if [[ "$MIGRATE_SCHEMA" == true ]]; then flags+=(--migrate-schema); fi
           bash scripts/ci/run-connected-recovery.sh restore "$RUNNER_TEMP/restored" \
             --binary "$RUNNER_TEMP/candidate/bin/treeharbor" --previous "$RUNNER_TEMP/previous/bin/treeharbor" \
-            --receipt "$RUNNER_TEMP/connected-recovery.json"
+            --receipt "$RUNNER_TEMP/connected-recovery.json" "${flags[@]}"
       - name: Keep a new native revision when rolling back the package
         run: |
+          flags=()
+          if [[ "$MIGRATE_SCHEMA" == true ]]; then flags+=(--migrate-schema); fi
           bash scripts/ci/run-connected-recovery.sh upgrade \
             --binary "$RUNNER_TEMP/candidate/bin/treeharbor" --previous "$RUNNER_TEMP/previous/bin/treeharbor" \
-            --receipt "$RUNNER_TEMP/package-upgrade.json"
+            --receipt "$RUNNER_TEMP/package-upgrade.json" "${flags[@]}"
       - name: Report recovered public source
         run: |
           jq -r '"Recovered \(.graphs | length) distinct Git revisions (source selection: \(.inventory.scope)).",

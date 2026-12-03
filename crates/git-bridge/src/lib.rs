@@ -15,6 +15,7 @@ pub use ingest::{
     import_with_workspace_pack,
 };
 pub mod download;
+pub mod early;
 mod pack;
 mod process;
 pub mod publish;
@@ -22,6 +23,8 @@ mod reattach;
 pub use reattach::{ReattachedBranches, ReattachedTip, reattach_branches};
 mod retained;
 pub use retained::{WorkspacePack, WorkspacePackIdentity, WorkspacePackScope};
+mod snapshot_projection;
+pub use snapshot_projection::SnapshotProjection;
 mod stream;
 mod verify;
 pub use verify::{

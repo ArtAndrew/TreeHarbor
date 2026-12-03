@@ -349,6 +349,7 @@ async fn handle(
     let rebase_prepare = request.uri().path() == "/v1/changes/rebase";
     let native_prepare = request.uri().path() == "/v1/native/prepare";
     let seal_accept = request.uri().path() == "/v1/workspaces/seals/accept";
+    let early_change = request.uri().path() == crate::early_changes::PATH;
     let change_submit = request.uri().path() == "/v1/changes/submit";
     if (request.uri().path() != "/v1/commands"
         && upload.is_none()
@@ -367,6 +368,7 @@ async fn handle(
         && !review_read
         && !seal_accept
         && !change_submit
+        && !early_change
         && !native_prepare
         && !rebase_prepare)
         || request.uri().query().is_some()
@@ -447,7 +449,15 @@ async fn handle(
     }
     let body = match tokio::time::timeout(
         Duration::from_secs(5),
-        Limited::new(request.into_body(), MAX_REQUEST_BYTES).collect(),
+        Limited::new(
+            request.into_body(),
+            if early_change {
+                crate::client::MAX_EARLY_CHANGE_BYTES
+            } else {
+                MAX_REQUEST_BYTES
+            },
+        )
+        .collect(),
     )
     .await
     {
@@ -503,6 +513,15 @@ async fn handle(
             Err(f) => error(
                 StatusCode::from_u16(f.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
                 f.code,
+            ),
+        };
+    }
+    if early_change {
+        return match crate::early_changes::handle(&body, &credential, pool).await {
+            Ok(value) => response(StatusCode::OK, value),
+            Err(failure) => error(
+                StatusCode::from_u16(failure.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                failure.code,
             ),
         };
     }

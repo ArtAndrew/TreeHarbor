@@ -322,15 +322,18 @@ impl Metadata {
         member(&mutation.tx, read, operations).await?;
         member(&mutation.tx, read, result).await?;
         let mut value = mutation
-            .accept_change_version(&ChangeSubmission {
-                id: cmd.changeset,
-                previous_version: cmd.previous_version,
-                run: seal.get("run"),
-                workspace_generation: seal.get("workspace_generation"),
-                applied,
-                operations,
-                result,
-            })
+            .accept_change_version(
+                &ChangeSubmission {
+                    id: cmd.changeset,
+                    previous_version: cmd.previous_version,
+                    run: seal.get("run"),
+                    workspace_generation: seal.get("workspace_generation"),
+                    applied,
+                    operations,
+                    result,
+                },
+                None,
+            )
             .await?;
         value["seal"] = json!(cmd.seal.to_string());
         value["manifest_digest"] = json!(hex(&seal.get::<_, Vec<u8>>("manifest_digest")));

@@ -1,10 +1,10 @@
 # Edit a full source tree while Git history imports
 
-Two workers can read the same pinned source tree and each edit one declared file, including a nested path. A trusted controller prepares a shared lower directory from local Git and mounts a private writable OverlayFS view for each worker. In parallel, TreeHarbor imports the commit history. The controller can capture both edits, release the mounts and wait for the import to recover. The service then records two ChangeSets against the verified native base.
+Two workers can read the same pinned source tree and each edit one declared file, including a nested path. A trusted controller prepares a shared lower directory from local Git and mounts a private writable OverlayFS view for each worker. In parallel, TreeHarbor imports the commit history. The controller can save both edits to the service as soon as the workers stop. Each ChangeSet has an ID, its pinned Git parent, and a verified result tree. After history is available, submit the same IDs to native review and publication.
 
 Use this path for a migration where both tasks need source context beyond the file being changed. For a job that only needs one or two root-level files, use the [smaller projection](../early-checkout/README.md). For multi-file changes or agents that run Git commands, use a [regular Connected workspace](../connected-pr/README.md).
 
-To try it in a fork, open **Actions → Full-tree early edit, import recovery and Git worktrees → Run workflow**. The supplied job runs two edits on TreeHarbor's Git history, interrupts a separate import and checks both saved changes with ordinary Git. No GitHub App or model key is needed. Open the job summary for timings and download `full-tree-recovery-and-worktrees` for the original commit and both exported heads.
+To try it in a fork, open **Actions → Save two ChangeSets before import and recover them after a crash → Run workflow**. It runs two edits on this project's Git history and compares the service receipts with signed 0.1.42 and two Git worktrees. A separate fault trial removes the controller state and checks both recovered Git exports. The workflow needs no model key or GitHub App. [Hosted comparison](../../.github/workflows/early-changeset.yml).
 
 ## Run on a configured Linux host
 
@@ -46,7 +46,7 @@ import_pid=$!
 trap 'wait "$import_pid" || :' EXIT
 
 python3 -B "$tree" prepare --source "$SOURCE" --git-commit "$COMMIT" --path "$target" \
-  --state "$pair" --tenant "$TENANT" --repository "$REPOSITORY" --epoch "$EPOCH"
+  --state "$pair" --tenant "$TENANT" --repository "$REPOSITORY" --epoch "$EPOCH" > "$PRIVATE/tasks.json"
 
 # These two trusted commands stand in for your isolated worker processes.
 (printf '\n// worker A\n' >> "$pair/workspaces/a/$target") & a=$!
@@ -54,10 +54,12 @@ python3 -B "$tree" prepare --source "$SOURCE" --git-commit "$COMMIT" --path "$ta
 wait "$a"
 wait "$b"
 
-# Fence every writer before capture. A successful capture is durable on this host.
-python3 -B "$handoff" capture --state "$pair"
+# The runtime must stop both workers and fence any surviving writers.
+python3 -B "$handoff" deposit --state "$pair" --source "$SOURCE" \
+  --treeharbor "$(command -v treeharbor)" --socket "$SOCKET" \
+  --credential-file "$AGENT_CREDENTIAL" > "$PRIVATE/deposit.json"
 python3 -B "$tree" detach --state "$pair"
-wait "$import_pid" || { echo "Keep the pair, pack and journal. See recovery below."; exit 1; }
+wait "$import_pid" || { echo "Keep the receipt and importer state. See recovery below."; exit 1; }
 trap - EXIT
 
 python3 -B "$handoff" submit --state "$pair" --treeharbor "$(command -v treeharbor)" \
@@ -65,13 +67,22 @@ python3 -B "$handoff" submit --state "$pair" --treeharbor "$(command -v treeharb
   --pack "$pack" --import-state "$journal"
 ```
 
-The last command returns the pinned Git revision, its admitted native base and two records with run, workspace, ChangeSet and result snapshot IDs. A local capture survives an interrupted import on the same persistent disk. Native acceptance happens when the service returns the ChangeSet receipts. Keep the pair directory until you have those receipts. To publish a saved change, use the [Connected projection and GitHub flow](../../docs/connected-pr-preview.md).
+Keep the ChangeSet IDs returned by `prepare` in your job scheduler. Either ID can recover the entire submitted pair. After `deposit` returns `awaiting_base`, PostgreSQL holds both edits. The service verified the raw Git commit and the chain of trees down to the edited file, then computed each resulting Git tree. The proof may contain up to 512 KiB of raw commit and tree data. Both records commit together. A retry with the same IDs and bytes returns their current state.
 
-## Recover an interrupted import
+The pending ChangeSets are available to the original controller principal in this repository and authority epoch. Once the import finishes, `submit` creates native version 1 for each accepted change. An interrupted submission may leave one version accepted and the other awaiting its base. Repeat `submit` to complete the pair. [Publish an accepted change](../../docs/connected-pr-preview.md).
 
-1. If preparation was interrupted, repeat `prepare` with the original arguments and pinned source. Once capture succeeds, continue with `submit`. Keep the pair directory, bundle, completed pack and original import journal. If conversion stopped before a valid pack was produced, rebuild in a fresh output directory from the same pinned bundle.
-2. After a failed upload, run the same `resume_import` command with the original pack and journal. It continues the recorded upload. The workspaces can already be detached.
-3. Repeat the same `submit` command, including the profile and credentials for the original owner. A lost response can be replayed with the saved task IDs. Inspect both returned ChangeSets. The [hosted trial](https://github.com/ArtAndrew/TreeHarbor/actions/workflows/early-tree.yml) exports each to Git, checks its parent and content, and runs `git fsck --full --strict`.
+## Recover after a controller or importer failure
+
+1. If the answer to `deposit` was lost, repeat it using the original pair or retrieve the pair using a ChangeSet ID stored by the scheduler. Keep the original pair until the service confirms both writes. The older `capture` command stores stopped edits on the controller's own disk.
+2. To continue on a clean controller, use the same repository, epoch and principal with a fresh private destination. Set `CHANGESET` to either original ID. The command restores the pinned preimage, both edited files, their modes and the original task identities without remounting either workspace.
+
+   ```bash
+   pair="$PRIVATE/recovered-pair"
+   python3 -B "$handoff" recover --state "$pair" --changeset "$CHANGESET" --epoch "$EPOCH" \
+     --treeharbor "$(command -v treeharbor)" --socket "$SOCKET" --credential-file "$AGENT_CREDENTIAL"
+   ```
+
+3. Resume an interrupted import with the same pack and import journal. If the importer also lost its local files, build a fresh full pack and import journal from the exact same Git commit. The early records carry the Git path and edits. Native acceptance also requires that commit's history. Use the final `submit` from the walkthrough with the recovered pair and the completed import. Repeating the submission returns the original version IDs.
 
 ## Supported trees
 

@@ -117,6 +117,7 @@ impl Mutation<'_> {
         if self.tx.query_one("SELECT EXISTS(SELECT 1 FROM th_workspaces WHERE tenant=$1 AND repository=$2 AND workspace=$3) OR EXISTS(SELECT 1 FROM th_agent_runs WHERE tenant=$1 AND repository=$2 AND run=$4)", &[&s.tenant(),&s.repository(),&spec.workspace,&spec.run]).await?.get::<_,bool>(0) {
             return Err(Error::ExecutionState);
         }
+        self.check_early_api_run(spec).await?;
         self.create_api_workspace_effect(&WorkspaceSpec {
             id: spec.workspace,
             base: spec.base,

@@ -121,13 +121,22 @@ pub enum ProposalStart {
     Replay(Value),
     Ready(Box<ProposalRead>),
 }
+pub struct EarlyGitTrees {
+    pub git_revision: String,
+    pub base_tree: String,
+    pub result_tree: String,
+}
 pub struct ProposalRead {
+    early: Option<EarlyGitTrees>,
     auth: Authorization,
     upload: Uuid,
     source: RunSource,
     session: ReadSession,
 }
 impl ProposalRead {
+    pub fn early_git_trees(&self) -> Option<&EarlyGitTrees> {
+        self.early.as_ref()
+    }
     pub fn root(&self) -> ReadNode {
         self.session.root()
     }
@@ -456,8 +465,34 @@ impl Metadata {
         }
         auth.check_transaction(&tx.tx, s, auth.principal(), Permission::ChangeWrite)
             .await?;
+        let early = if command.previous_version == 0 {
+            tx.tx
+                .query_opt(
+                    "SELECT p.git_revision,p.tree,e.result_tree FROM th_early_changes e
+                JOIN th_early_pairs p USING(tenant,repository,pair)
+                JOIN th_changesets c USING(tenant,repository,changeset)
+                WHERE e.tenant=$1 AND e.repository=$2 AND e.changeset=$3
+                  AND c.latest_version=0 AND p.principal=$4 AND p.epoch=$5",
+                    &[
+                        &s.tenant,
+                        &s.repository,
+                        &command.changeset,
+                        &auth.principal(),
+                        &command.epoch,
+                    ],
+                )
+                .await?
+                .map(|r| EarlyGitTrees {
+                    git_revision: r.get(0),
+                    base_tree: r.get(1),
+                    result_tree: r.get(2),
+                })
+        } else {
+            None
+        };
         tx.tx.commit().await?;
         Ok(ProposalStart::Ready(Box::new(ProposalRead {
+            early,
             auth: auth.clone(),
             upload: command.upload,
             source,
@@ -536,6 +571,30 @@ impl Metadata {
         operations: &ObjectLease,
         result: &ObjectLease,
     ) -> Result<Value> {
+        self.finish_proposal(auth, command, applied, operations, result, None)
+            .await
+    }
+    pub async fn finish_verified_early_proposal(
+        &mut self,
+        auth: &Authorization,
+        command: &ProposalCommand,
+        applied: &AppliedChange,
+        operations: &ObjectLease,
+        result: &ObjectLease,
+        git_trees: (&str, &str),
+    ) -> Result<Value> {
+        self.finish_proposal(auth, command, applied, operations, result, Some(git_trees))
+            .await
+    }
+    async fn finish_proposal(
+        &mut self,
+        auth: &Authorization,
+        command: &ProposalCommand,
+        applied: &AppliedChange,
+        operations: &ObjectLease,
+        result: &ObjectLease,
+        git_trees: Option<(&str, &str)>,
+    ) -> Result<Value> {
         if applied.operations() != Object::ChangeOperations(command.operations.clone()).id()? {
             return Err(Error::ReceiptMismatch);
         }
@@ -557,15 +616,18 @@ impl Metadata {
         )
         .await?;
         let value = tx
-            .accept_change_version(&ChangeSubmission {
-                id: command.changeset,
-                previous_version: command.previous_version,
-                run: row.get(3),
-                workspace_generation: row.get(4),
-                applied,
-                operations,
-                result,
-            })
+            .accept_change_version(
+                &ChangeSubmission {
+                    id: command.changeset,
+                    previous_version: command.previous_version,
+                    run: row.get(3),
+                    workspace_generation: row.get(4),
+                    applied,
+                    operations,
+                    result,
+                },
+                git_trees.map(|trees| (command.upload, trees)),
+            )
             .await?;
         let updated=tx.tx.execute("UPDATE th_change_uploads SET state='completed' WHERE tenant=$1 AND repository=$2 AND upload=$3 AND state='active' AND expires_at>clock_timestamp()", &[&s.tenant,&s.repository,&command.upload]).await?;
         if updated != 1 {

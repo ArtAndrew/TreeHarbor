@@ -1,0 +1,126 @@
+name: Save two ChangeSets before import and recover them after a crash
+
+on:
+  push:
+    branches:
+      - 'bench/early-changeset-*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Signed candidate package
+        required: true
+        default: v0.1.43-alpha.1
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+  attestations: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: treeharbor_test
+          POSTGRES_DB: treeharbor_test
+          TREEHARBOR_DISPOSABLE_CRASH_TRIAL: early-changeset-benchmark
+          POSTGRES_HOST_AUTH_METHOD: trust
+        volumes:
+          - /var/run/th-early-ci-pg:/var/run/postgresql
+        options: >-
+          --health-cmd "pg_isready -U treeharbor_test -d treeharbor_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install the signed 0.1.42 baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/install-verified-alpha.sh v0.1.42-alpha.1 "$RUNNER_TEMP/previous"
+
+      - name: Build the checked-out release candidate
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          target=aarch64-unknown-linux-musl
+          rustup toolchain install 1.99.1 --profile minimal --target "$target"
+          sh scripts/install-noble-build-packages.sh musl-tools cmake
+          cargo +1.99.1 build --locked --release --target "$target" -p treeharbor-service --bin treeharbor
+          echo "TH_CANDIDATE_BINARY=$GITHUB_WORKSPACE/target/$target/release/treeharbor" >> "$GITHUB_ENV"
+          echo "TH_CANDIDATE_EXAMPLES=$GITHUB_WORKSPACE/examples" >> "$GITHUB_ENV"
+
+      - name: Install the signed candidate and its controllers
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          bash scripts/ci/install-verified-alpha.sh "$RELEASE_TAG" "$RUNNER_TEMP/candidate"
+          echo "TH_CANDIDATE_BINARY=$RUNNER_TEMP/candidate/bin/treeharbor" >> "$GITHUB_ENV"
+          echo "TH_CANDIDATE_EXAMPLES=$RUNNER_TEMP/candidate/lib/treeharbor/${RELEASE_TAG#v}/examples" >> "$GITHUB_ENV"
+
+      - name: Measure both clean paths and verify the interrupted candidate
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          umask 077
+          root=$(mktemp -d /tmp/th-paired.XXXXXXXX)
+          truncate -s 5G "$RUNNER_TEMP/paired.ext4"
+          mkfs.ext4 -q "$RUNNER_TEMP/paired.ext4"
+          sudo mount -o loop,nosuid,nodev "$RUNNER_TEMP/paired.ext4" "$root"
+          trap 'sudo umount -R "$root"' EXIT
+          sudo chown "$(id -u):$(id -g)" "$root"
+          chmod 700 "$root"
+          for db in clean_1 clean_2 clean_3 clean_4; do
+            docker exec "$PG_CONTAINER" createdb -U treeharbor_test "$db"
+          done
+          python3 -IB scripts/ci/early-tree-proof.py --early-changesets --root "$root" --source "$GITHUB_WORKSPACE" \
+            --previous-binary "$RUNNER_TEMP/previous/bin/treeharbor" \
+            --previous-examples "$RUNNER_TEMP/previous/lib/treeharbor/0.1.42-alpha.1/examples" \
+            --binary "$TH_CANDIDATE_BINARY" --examples "$TH_CANDIDATE_EXAMPLES" \
+            --pg-container "$PG_CONTAINER" --output "$RUNNER_TEMP/comparison.json"
+
+      - name: Retain the timing samples and both exported Git heads
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: early-changeset-comparison
+          path: ${{ runner.temp }}/comparison.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Show comparable timings
+        run: |
+          jq -r '
+            def latest_write: [.write_s[]] | max;
+            "| Two-worker path | Both edits (s) | First service receipt for both (s) | Both native versions or Git commits (s) |",
+            "| --- | ---: | ---: | ---: |",
+            (.git_before | "| Git before | \(latest_write) | — | \(.both_commits_saved_s) |"),
+            (.clean_samples[] | "| \(.variant) | \(latest_write) | \(.both_early_changesets_saved_s // .both_changesets_saved_s) | \(.both_changesets_saved_s) |"),
+            (.git_after | "| Git after | \(latest_write) | — | \(.both_commits_saved_s) |"),
+            (.early_full_tree | "| Candidate after service and database restart | \(latest_write) | \(.both_early_changesets_saved_s) | \(.both_changesets_saved_s) |"),
+            "", .conditions' "$RUNNER_TEMP/comparison.json" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Exercise schema upgrade and rollback with the candidate binary
+        if: github.event_name == 'push'
+        run: |
+          bash scripts/ci/run-connected-recovery.sh upgrade --binary "$TH_CANDIDATE_BINARY" \
+            --previous "$RUNNER_TEMP/previous/bin/treeharbor" --migrate-schema \
+            --receipt "$RUNNER_TEMP/early-upgrade-proof.json"
+
+      - name: Keep the schema migration and rollback receipt
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: early-upgrade-proof
+          path: ${{ runner.temp }}/early-upgrade-proof.json
+          if-no-files-found: error
+          retention-days: 30

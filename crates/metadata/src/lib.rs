@@ -14,6 +14,7 @@ pub mod catalog;
 mod check_runtime;
 pub mod cleanup;
 pub mod commands;
+pub mod early_changes;
 pub mod exports;
 pub mod github;
 pub mod intake;
@@ -65,6 +66,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/033_remote_tasks.sql"),
     include_str!("../migrations/034_archive_pull_origins.sql"),
     include_str!("../migrations/035_archive_ref_updates.sql"),
+    include_str!("../migrations/036_early_changes.sql"),
 ];
 const MAX_JSON: usize = 1024 * 1024;
 

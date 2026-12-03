@@ -317,6 +317,160 @@ def blob_id(data):
     return "sha256:" + hashlib.sha256(frame).hexdigest()
 
 
+def edit_operation(intent, original, recorded, edited):
+    return [{"path_hex": intent["path"].encode().hex(),
+             "expected": {"mode": int(intent["mode"], 8), "object": blob_id(original)},
+             "replacement": {"mode": int(recorded["mode"], 8), "object": blob_id(edited)}}]
+
+
+def git_path_proof(source, intent):
+    """Read only the commit and the trees on the path to the file."""
+    workspace = full_tree_workspace()
+    parts = workspace.repo_path(intent["path"].encode()).split("/")
+    _, algo, commit = intent["git_revision"].split(":")
+    width = {"sha1": 40, "sha256": 64}.get(algo)
+    require(width and re.fullmatch(f"[0-9a-f]{{{width}}}", commit), "invalid Git revision")
+    names = [commit, f"{commit}^{{tree}}"] + [f'{commit}:{"/".join(parts[:i])}' for i in range(1, len(parts))]
+    objects = []
+    remaining = 512 * 1024
+    with tempfile.TemporaryFile() as queries:
+        queries.write(("\n".join(names) + "\n").encode())
+        queries.seek(0)
+        cmd, env = workspace.git_command(source, "cat-file", "--batch")
+        with subprocess.Popen(cmd, env=env, stdin=queries, stdout=subprocess.PIPE) as proc:
+            try:
+                for i in range(len(names)):
+                    fields = proc.stdout.readline(128).split()
+                    kind = b"commit" if i == 0 else b"tree"
+                    require(len(fields) == 3 and fields[1] == kind, "missing Git path proof object")
+                    oid, _, raw_size = fields
+                    size = int(raw_size)
+                    require(0 <= size <= remaining, "Git path proof exceeds 512 KiB")
+                    data = proc.stdout.read(size)
+                    require(len(data) == size and proc.stdout.read(1) == b"\n"
+                            and workspace.git_hash(algo, kind, data) == oid.decode(), "invalid Git proof object")
+                    if i < 2:
+                        require(oid.decode() == (commit if i == 0 else intent["git_tree"]), "wrong pinned tree")
+                    remaining -= size
+                    objects.append(data.hex())
+                require(not proc.stdout.read(1) and proc.wait() == 0, "Git path proof read failed")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+    return {"commit_hex": objects[0], "trees_hex": objects[1:]}
+
+
+def early_request(args, fields):
+    # The payload can contain three private files. It is never a command-line argument.
+    private_dir(args.state.parent)
+    with tempfile.NamedTemporaryFile(dir=args.state.parent) as payload:
+        payload.write(json.dumps(fields, separators=(",", ":")).encode())
+        payload.flush()
+        reply = subprocess.check_output([args.treeharbor, "client", "--socket", args.socket,
+                                         "--credential-file", args.credential_file,
+                                         "early-change", "--request", payload.name])
+    data = json.loads(reply)
+    require(data.get("version") == 1, "unsupported early change response")
+    return data["result"]
+
+
+def checked_pair(reply):
+    tasks = reply["tasks"]
+    require(set(tasks) == set(LABELS), "service returned an incomplete pair")
+    ids = {lane: {k: tasks[lane][k] for k in ("workspace", "run", "upload", "changeset")} for lane in LABELS}
+    check_task_identities(ids)
+    parts = reply["git_revision"].split(":")
+    require(len(parts) == 3 and parts[0] == "git" and parts[1] in ("sha1", "sha256"), "invalid Git identity")
+    oid = re.compile("[0-9a-f]{%d}" % (40 if parts[1] == "sha1" else 64))
+    full_tree_workspace().repo_path(reply["path"].encode())
+    require(oid.fullmatch(parts[2]) and oid.fullmatch(reply["tree"])
+            and reply["mode"] in ("100644", "100755")
+            and re.fullmatch("[0-9a-f]{64}", reply["preimage_sha256"]), "invalid pair base")
+    states = []
+    for lane in LABELS:
+        task = tasks[lane]
+        require(task["mode"] in ("100644", "100755") and re.fullmatch("[0-9a-f]{64}", task["sha256"])
+                and oid.fullmatch(task["result_tree"])
+                and task["state"] in ("awaiting_base", "accepted"), "invalid early change receipt")
+        states.append(task["state"])
+    expect(reply, state=states[0] if states[0] == states[1] else "partially_accepted")
+    intent = {k: reply[k] for k in ("tenant", "repository", "epoch", "git_revision", "path", "mode", "preimage_sha256")}
+    return dict(intent, version=3, git_tree=reply["tree"], tasks=ids)
+
+
+def deposit(args, intent):
+    require(intent.get("version") == 3, "deposit requires the full-tree workspace pair")
+    records = capture(args.state, intent)
+    original, _ = stopped_file(args.state / "tree-original")
+    require(hashlib.sha256(original).hexdigest() == intent["preimage_sha256"], "damaged original file")
+    fields = {k: intent[k] for k in ("tenant", "repository", "epoch", "git_revision", "path", "mode")}
+    tasks = {}
+    for lane in LABELS:
+        data, _ = stopped_file(args.state / "captured" / lane)
+        require(hashlib.sha256(data).hexdigest() == records[lane]["sha256"], "damaged capture")
+        tasks[lane] = dict(intent["tasks"][lane], mode=records[lane]["mode"], edited_hex=data.hex())
+    reply = early_request(args, dict(fields, method="save", proof=git_path_proof(args.source, intent),
+                                     original_hex=original.hex(), tasks=tasks))
+    require(checked_pair(reply) == intent, "early change receipt differs from this task pair")
+    for lane in LABELS:
+        expect(reply["tasks"][lane], **records[lane])
+    return reply
+
+
+def recover(args):
+    reply = early_request(args, {"method": "get", "changeset": args.changeset, "epoch": args.epoch})
+    intent = checked_pair(reply)
+    require(intent["epoch"] == args.epoch and any(t["changeset"] == args.changeset for t in intent["tasks"].values()),
+            "returned a different change or epoch")
+
+    def decode(encoded, digest):
+        require(isinstance(encoded, str) and len(encoded) <= 2 * LIMIT, "oversized early change file")
+        data = bytes.fromhex(encoded)
+        require(data.hex() == encoded and hashlib.sha256(data).hexdigest() == digest, "damaged early change file")
+        return data
+
+    original = decode(reply.pop("original_hex"), intent["preimage_sha256"])
+    records = {lane: {k: reply["tasks"][lane][k] for k in ("mode", "sha256")} for lane in LABELS}
+    edits = {lane: decode(reply["tasks"][lane].pop("edited_hex"), records[lane]["sha256"]) for lane in LABELS}
+    state = args.state
+    with tempfile.TemporaryDirectory(dir=state.parent) as tmp:
+        stage = Path(tmp) / "pair"
+        stage.mkdir(mode=0o700)
+        save_json(stage / "intent.json", intent)
+        save(stage / "lock", b"")
+        save(stage / "tree-original", original)
+        captured = stage / "captured"
+        captured.mkdir(mode=0o700)
+        for lane in LABELS:
+            save(captured / lane, edits[lane])
+            if reply["tasks"][lane]["state"] == "accepted":
+                # An already closed workspace no longer serves source reads. These
+                # exact operations allow the normal submit retry to return its receipt.
+                save_json(stage / (lane + "-operations.json"), edit_operation(intent, original, records[lane], edits[lane]))
+        save_json(captured / "files.json", records)
+        save_json(captured / "sealed.json", capture_seal(intent, records))
+        syncdir(stage)
+        with full_tree_workspace().locked(state.parent, os.O_RDONLY | os.O_DIRECTORY):
+            if os.path.lexists(state):
+                private_dir(state)
+                if (state / "intent.json").exists():
+                    with full_tree_workspace().locked(state / "lock", os.O_RDWR | os.O_CREAT):
+                        require(load(state / "intent.json") == intent and read_captured(state, intent) == records
+                                and stopped_file(state / "tree-original")[0] == original,
+                                "destination contains another capture")
+                        for src in stage.glob("*-operations.json"):
+                            dest = state / src.name
+                            if dest.exists():
+                                require(load(dest) == load(src), "saved operations differ from the accepted change")
+                            else:
+                                save(dest, src.read_bytes())
+                    syncdir(state.parent)
+                    return reply
+            stage.rename(state)
+            syncdir(state.parent)
+    return reply
+
+
 def submit(args, intent):
     state = args.state
     raw_manifest = (args.pack / "manifest.json").read_bytes()
@@ -345,9 +499,7 @@ def submit(args, intent):
     if tree:
         for label in LABELS:
             file = state / "captured" / label
-            ops = [{"path_hex": intent["path"].encode().hex(),
-                    "expected": {"mode": int(intent["mode"], 8), "object": blob_id(original)},
-                    "replacement": {"mode": int(captured[label]["mode"], 8), "object": blob_id(file.read_bytes())}}]
+            ops = edit_operation(intent, original, captured[label], file.read_bytes())
             saved_ops = state / (label + "-operations.json")
             if saved_ops.exists():
                 require(load(saved_ops) == ops, "saved operations do not match captured bytes")
@@ -446,13 +598,23 @@ def main():
         sub.add_argument("--" + name, required=True)
     for name in ("credential-file", "pack", "import-state"):
         sub.add_argument("--" + name, type=Path, required=True)
-    for stage in (prep, cap, sub):
+    dep = subs.add_parser("deposit", help="Save both full-tree edits to the service before import finishes")
+    dep.add_argument("--source", required=True, type=Path)
+    rec = subs.add_parser("recover", help="Rebuild a stopped pair from the service using either ChangeSet ID")
+    rec.add_argument("--changeset", required=True)
+    rec.add_argument("--epoch", type=int, required=True)
+    for stage in (dep, rec):
+        for name in ("treeharbor", "socket", "credential-file"):
+            stage.add_argument("--" + name, required=True)
+    for stage in (prep, cap, sub, dep, rec):
         stage.add_argument("--state", type=Path, required=True)
     args = parser.parse_args()
     os.umask(0o077)
     require(args.state.is_absolute(), "use an absolute state directory")
     if args.action == "prepare":
         result = prepare(args)
+    elif args.action == "recover":
+        result = recover(args)
     else:
         private_dir(args.state)
         fd = os.open(args.state / "lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -463,7 +625,12 @@ def main():
                     or (intent.get("version") == 2 and isinstance(intent.get("input"), dict) and intent["input"])
                     or (intent.get("version") == 3 and "input" not in intent and "git_tree" in intent),
                     "unsupported early workspace journal version")
-            result = capture(args.state, intent) if args.action == "capture" else submit(args, intent)
+            if args.action == "capture":
+                result = capture(args.state, intent)
+            elif args.action == "deposit":
+                result = deposit(args, intent)
+            else:
+                result = submit(args, intent)
     print(json.dumps(result, sort_keys=True))
 
 

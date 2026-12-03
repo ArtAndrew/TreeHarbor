@@ -148,6 +148,12 @@ PostgreSQL, Docker/gVisor, bounded volumes and host access are separate prerequi
 Removing the CLI symlink and that version directory uninstalls the package; retain
 repository state and backups separately.
 
+### Upgrade from 0.1.42-alpha.1
+
+0.1.43 uses PostgreSQL schema 036. Stop writers, create and verify a cold backup with the 0.1.42 binary, and keep that binary and its configuration. Install the signed 0.1.43 archive in a fresh prefix. Run `treeharbor admin --config "$CONFIG" migrate` against the intended database before restarting the service. Finish outstanding imports with their original journals. Existing native changes and object IDs keep their values. [Cold backup](backup-restore.md) · [Early ChangeSet wire format](early-changes.md).
+
+To roll back, preserve the 0.1.43 database and storage and fence its writers. Restore the pre-migration backup to an isolated destination with 0.1.42. A 0.1.42 service requires schema 035. Changes submitted after the backup need separate recovery. Export accepted source from 0.1.43 and verify it when reimporting. Recover pending pairs on 0.1.43 before retiring that installation. A Git export carries source history; run identities and early receipts live in the TreeHarbor database.
+
 ### Upgrade from 0.1.41-alpha.1
 
 Install the signed 0.1.42 package in a fresh prefix alongside 0.1.41. Keep a tested backup. Stop the service and importer before switching them to the new binaries. Resume any interrupted import with its original pack and state file. Both versions use the same PostgreSQL schema, object format and upload journals. The faster path requires a 0.1.42 client and service for a local full-pack import. Older peers continue with the existing blob and individual-object requests. [Source upload protocol](source-blob-batches.md#upload-a-group-of-related-frames).

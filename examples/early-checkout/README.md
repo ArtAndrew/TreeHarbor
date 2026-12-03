@@ -1,6 +1,6 @@
 # Edit one file while a Git commit is being imported
 
-This experimental controller gives two tasks writable copies of one file from a pinned, locally available Git commit. They can edit while the controller imports the full history. Each edit becomes a separate retained ChangeSet after admission.
+This experimental controller gives two tasks writable copies of one file from a pinned, locally available Git commit. They can edit while the controller imports the full history. Each edit becomes a separate retained ChangeSet after admission. For service-backed retention while history is still loading, use the [full-tree workflow](../early-tree/README.md).
 
 On a GitHub-hosted AMD64 runner, two scripted jobs finished their edits in **0.088 s** while the database still had no accepted base. The signed 0.1.39 service accepted the base at **1.886 s** and retained both edits by **2.164 s**. A Git-only control projecting the same file took **0.036–0.037 s** for the two edits and **0.047–0.051 s** to save both Git refs. The input was already local. Each task needed one file from a 1,537-file repository. [Run and Git exports](https://github.com/ArtAndrew/TreeHarbor/actions/runs/46742007199) · [Raw observations](../../docs/benchmarks/early-one-file-20261201.json).
 

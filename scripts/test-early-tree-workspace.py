@@ -48,6 +48,22 @@ class WorkspaceTest(unittest.TestCase):
                                         "-c", "user.email=fixture@example.invalid", *argv], env=env,
                                        stderr=subprocess.PIPE)
 
+    def test_path_proof_reads_the_exact_pinned_ancestor_trees(self):
+        spec = importlib.util.spec_from_file_location("handoff", ROOT / "examples/early-checkout/controller.py")
+        handoff = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(handoff)
+        algo, root = workspace.commit_tree(self.source, self.pin)
+        intent = {"git_revision": f"git:{algo}:{self.pin}", "git_tree": root, "path": EDIT}
+        (self.source / EDIT).write_text("new revision\n")
+        self.git("commit", "-qam", "advance branch")
+        proof = handoff.git_path_proof(self.source, intent)
+        self.assertEqual(bytes.fromhex(proof["commit_hex"]), self.git("cat-file", "commit", self.pin))
+        expected = [self.git("cat-file", "tree", name) for name in
+                    (root, self.pin + ":src", self.pin + ":src/nested")]
+        self.assertEqual([bytes.fromhex(t) for t in proof["trees_hex"]], expected)
+        with self.assertRaisesRegex(ValueError, "wrong pinned tree"):
+            handoff.git_path_proof(self.source, dict(intent, git_tree="0"*len(root)))
+
     def test_pinned_bytes_and_tree_through_history_change(self):
         (self.source / EDIT).write_text("new tip\n")
         self.git("commit", "-qam", "advance tip")

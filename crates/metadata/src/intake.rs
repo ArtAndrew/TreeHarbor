@@ -368,7 +368,7 @@ impl Metadata {
             Begin::Replay(value) => return Ok(value),
             Begin::Fresh(tx) => tx,
         };
-        let result = tx.accept_change_version(change).await?;
+        let result = tx.accept_change_version(change, None).await?;
         tx.complete(result.clone(), vec![event("change.accepted", result)])
             .await
     }
@@ -456,6 +456,7 @@ impl Mutation<'_> {
     pub(crate) async fn accept_change_version(
         &self,
         change: &ChangeSubmission<'_>,
+        early: Option<(Uuid, (&str, &str))>,
     ) -> Result<Value> {
         let version = change_version_number(change)?;
         let applied = change.applied;
@@ -486,7 +487,15 @@ impl Mutation<'_> {
             let inserted=self.tx.execute("INSERT INTO th_changesets (tenant,repository,changeset,principal,latest_version) VALUES ($1,$2,$3,$4,1) ON CONFLICT DO NOTHING",
                 &[&scope.tenant,&scope.repository,&change.id,&ctx.principal]).await?;
             if inserted != 1 {
-                return Err(Error::VersionConflict);
+                if !source.external_api {
+                    return Err(Error::VersionConflict);
+                }
+                self.promote_early(
+                    change,
+                    early.ok_or(Error::VersionConflict)?,
+                    source.revision,
+                )
+                .await?;
             }
         } else {
             let changed=self.tx.execute("UPDATE th_changesets SET latest_version=$4 WHERE tenant=$1 AND repository=$2 AND changeset=$3 AND principal=$5 AND latest_version=$6",

@@ -21,6 +21,7 @@ pub(crate) struct Backend {
     pub config: StorageConfig,
     pub permits: Arc<Semaphore>,
     pub read_permits: Arc<Semaphore>,
+    pub early_trees: crate::proposals::EarlyProjectionCache,
 }
 impl Backend {
     pub async fn open(mut config: StorageConfig, pool: &Pool<Database>) -> Result<Self> {
@@ -55,6 +56,7 @@ impl Backend {
             config,
             permits: Arc::new(Semaphore::new(2)),
             read_permits: Arc::new(Semaphore::new(2)),
+            early_trees: Default::default(),
         })
     }
 }
