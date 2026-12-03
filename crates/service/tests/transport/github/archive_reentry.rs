@@ -243,6 +243,13 @@ async fn upgrade_populated_schema(f: &Fixture) {
     let before = native_rows(f).await;
     // Reconstruct the published v34 constraints on the populated fixture.
     f.sql
+        .batch_execute(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../metadata/tests/fixtures/empty-early-v35.sql"
+        )))
+        .await
+        .unwrap();
+    f.sql
         .batch_execute(
             r#"
         ALTER TABLE th_native_ref_updates DROP CONSTRAINT th_native_archive_ref_update_check;
@@ -279,7 +286,7 @@ async fn upgrade_populated_schema(f: &Fixture) {
             .await
             .unwrap()
             .get::<_, i32>(0),
-        35
+        36
     );
     assert_eq!(native_rows(f).await, before);
 }

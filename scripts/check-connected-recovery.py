@@ -192,6 +192,7 @@ def restore(s, previous, connection, pg_restore, transfer, receipt_file, migrate
             # Preserve the upgraded installation and test recovery of the unchanged donor backup.
             s.admin("token-revoke", *s.scope, "--token-id", token_id)
             reader.unlink()
+            token_id = None
             s.binary = previous
             s.config = restore_config(s, backup, digest, s.root / "rollback-stage", connection, pg_restore)
             reader, token_id = s.credential("rollback-reader", "human", ["read"], ttl=180)
@@ -204,8 +205,9 @@ def restore(s, previous, connection, pg_restore, transfer, receipt_file, migrate
             s.client(reader, "source-export", *FENCE, "--revision", expected["base"], "--output", pack)
             assert s.git_graph(pack)["head"] == expected["base_git"]
     finally:
-        s.admin("token-revoke", *s.scope, "--token-id", token_id)
-        reader.unlink()
+        if token_id is not None:
+            s.admin("token-revoke", *s.scope, "--token-id", token_id)
+            reader.unlink()
     elapsed = time.monotonic() - began
     assert elapsed < 180
     public_results = [{"number": number, **public_graphs[head]} for number, head in PINNED_PULLS.items()]
@@ -255,11 +257,12 @@ def upgrade(s, previous, connection, receipt_file, pg_dump, migrate_schema):
         run(s.binary, "git-import", *flags, "--bundle", bundle, "--commit", "git:sha1:" + git_head, "--output", pack)
         return pack, graph(repo)
 
+    first_import_state = s.root / "base-import.json"
     try:
         with s.serving(owner):
             pack, base_graph = input_pack(BASE)
             s.binary = candidate
-            base = s.client(owner, "source-import", *standalone, "--pack", pack, "--state", s.root / uid())["result"]["revision"]
+            base = s.client(owner, "source-import", *standalone, "--pack", pack, "--state", first_import_state)["result"]["revision"]
             s.binary = previous
             ident = "sha256:" + hashlib.sha256(BASE).hexdigest()
             policy = native("policy_put", key=uid(), epoch=1, policy={"version": 1, "checks": [{"name": "fixture",
@@ -270,7 +273,7 @@ def upgrade(s, previous, connection, receipt_file, pg_dump, migrate_schema):
         if migrate_schema:
             backup = s.root / "before-migration"
             digest = s.value("backup", "create", "--config", s.config, "--output", backup,
-                             "--pg-dump", pg_dump, "--writers-stopped")["manifest_sha256"]
+                             "--pg-dump", pg_dump, "--state", first_import_state, "--writers-stopped")["manifest_sha256"]
         s.binary = candidate
         if migrate_schema:
             s.admin("migrate")
@@ -291,6 +294,7 @@ def upgrade(s, previous, connection, receipt_file, pg_dump, migrate_schema):
         if migrate_schema:
             s.admin("token-revoke", *s.scope, "--token-id", token_id)
             owner.unlink()
+            token_id = None
         s.binary = previous
         if migrate_schema:
             s.config = restore_config(s, backup, digest, s.root / "rollback", connection,
@@ -307,8 +311,9 @@ def upgrade(s, previous, connection, receipt_file, pg_dump, migrate_schema):
             s.client(owner, "source-export", *standalone, "--revision", new, "--output", out)
             assert s.git_graph(out) == changed
     finally:
-        s.admin("token-revoke", *s.scope, "--token-id", token_id)
-        owner.unlink()
+        if token_id is not None:
+            s.admin("token-revoke", *s.scope, "--token-id", token_id)
+            owner.unlink()
     write(receipt_file, {"from": before, "to": version, "binary_sha256": hashlib.sha256(candidate.read_bytes()).hexdigest(),
           "base_git": base_graph["head"], "new_git": changed["head"], "stable_refs": True, "old_server_new_client": True,
           "rollback_method": "restore_backup_and_reimport_export" if migrate_schema else "same_database",
