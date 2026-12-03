@@ -48,17 +48,14 @@ If you run a pilot, time your first draft PR and repeat the task on a second com
 
 On a fresh repository, two workers can now hand their edited file back to TreeHarbor while the original Git history is still importing. The service returns a ChangeSet ID and the expected Git tree for each edit. Even if the workers and controller disappear together, a replacement controller can recover both edits from the service using either ID. Validation and publication open after TreeHarbor verifies the imported native base. [Replay the crash on GitHub Actions](docs/benchmarks/early-changesets-v043.md)
 
-## Earlier import timings
+Two workers edited the same nested file on TreeHarbor’s own repository (311 commits, 1,414 files). Both releases started with empty native stores on the same Linux ARM64 runner and used the same local Git mirror. Times include workspace preparation. Each column covers two clean trials.
 
-Two workers read `Cargo.toml` and independently edit `crates/service/src/main.rs` in TreeHarbor’s own Git history. With a fresh native store, **0.1.42 cut the wait for both saved ChangeSets by 83–87%** compared with 0.1.41. The importer now sends directories together with their dependencies.
-
-| From task start | TreeHarbor 0.1.41 | TreeHarbor 0.1.42 | Cached Git worktrees |
+| Time from task start | TreeHarbor 0.1.42 | TreeHarbor 0.1.43 | Git worktrees |
 | --- | ---: | ---: | ---: |
-| Both workers have edited the file | 0.23 s | 0.20–0.21 s | 0.08 s |
-| Both edits captured on the controller’s disk | 0.57–0.60 s | 0.55–0.57 s | — |
-| Both ChangeSets or branch commits saved | **64.0–87.4 s** | **10.7–11.0 s** | **0.21–0.22 s** |
+| Both edits recoverable from the service or Git branches | 10.84–11.11 s | **0.590–0.599 s** | 0.212–0.216 s |
+| Both native versions ready for validation | 10.84–11.11 s | 10.79–11.01 s | — |
 
-Git worktrees were faster on this cold import. Both versions ran twice on one Linux ARM64 runner against the same local mirror (311 commits, 1,414 files). In a separate run, the importer was killed and both workspaces were deleted. After restart, both ChangeSets exported with the original Git parent and the exact edits. [Method, timings and raw data](docs/benchmarks/import-changesets-v042.md) · [Signed-package results](https://github.com/ArtAndrew/TreeHarbor/releases/tag/v0.1.42-alpha.1).
+On this workload Git reached its two durable branch commits first. In a separate crash trial we killed the importer, service and PostgreSQL and deleted both worker directories and the controller's journal. A fresh controller recovered both edits by ID before import resumed. Both later exported to Git with the expected trees. [Method and raw samples](docs/benchmarks/early-changesets-v043.md) · [Signed-package results](https://github.com/ArtAndrew/TreeHarbor/releases/tag/v0.1.43-alpha.1)
 
 A different workload favors reuse: on an already prepared 8,195-file revision, four file-only TreeHarbor workspaces reached their first reads in **0.20–0.21 s** versus **0.34 s** for Git worktrees. Git won the full 13-batch sequence including setup and a revision change. [Earlier benchmark](docs/benchmarks/revision-cache-arm64-20261202.md)
 
