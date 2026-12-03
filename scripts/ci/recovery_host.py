@@ -110,7 +110,7 @@ class Service:
                 time.sleep(0.1)
             else:
                 raise RuntimeError("service did not become ready")
-            yield
+            yield proc
         finally:
             if proc.poll() is None:
                 proc.terminate()

@@ -357,7 +357,9 @@ def prepare(args):
         require(hashlib.sha256((state / "tree-original").read_bytes()).hexdigest() == intent["preimage_sha256"],
                 "damaged original file")
         mount_views(state, verify_saved=None if fresh else intent)
-    return {"git_revision": selection["git_revision"], "workspaces": {k:str(state / "workspaces" / k) for k in LABELS}}
+    return {"git_revision": selection["git_revision"],
+            "changesets": {k: tasks[k]["changeset"] for k in LABELS},
+            "workspaces": {k: str(state / "workspaces" / k) for k in LABELS}}
 
 
 def main():

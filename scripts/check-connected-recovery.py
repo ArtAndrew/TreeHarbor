@@ -132,11 +132,7 @@ def create(s, connection, pg_dump, transfer, public_bundle, inventory):
     print("Created and verified a cold backup with two distinct edits to limit.txt.")
 
 
-def restore(s, previous, connection, pg_restore, transfer, receipt_file):
-    expected = json.loads((transfer / "expected.json").read_bytes())
-    assert expected["architecture"] != platform.machine()
-    assert expected["boot_id"] != Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-    backup, digest, stage = transfer / "backup", expected["manifest"], s.root / "stage"
+def restore_config(s, backup, digest, stage, connection, pg_restore):
     s.value("backup", "verify", "--backup", backup, "--manifest-sha256", digest)
     s.value("backup", "restore-stage", "--backup", backup, "--manifest-sha256", digest, "--directory", stage,
             "--database-url-file", connection, "--pg-restore", pg_restore, "--isolated-target")
@@ -144,7 +140,21 @@ def restore(s, previous, connection, pg_restore, transfer, receipt_file):
     result = s.value("backup", "restore-configure", "--stage", stage, "--manifest-sha256", digest,
                      "--writers-stopped", "--old-infrastructure-fenced")
     assert not any(result[k] for k in ("credentials_issued", "service_started", "github_reconciled"))
-    s.config = Path(result["config"])
+    return Path(result["config"])
+
+
+def restore(s, previous, connection, pg_restore, transfer, receipt_file, migrate_schema):
+    expected = json.loads((transfer / "expected.json").read_bytes())
+    assert expected["architecture"] != platform.machine()
+    assert expected["boot_id"] != Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    backup, digest, stage = transfer / "backup", expected["manifest"], s.root / "stage"
+    candidate = s.binary
+    if migrate_schema:
+        s.binary = previous
+    s.config = restore_config(s, backup, digest, stage, connection, pg_restore)
+    s.binary = candidate
+    if migrate_schema:
+        s.admin("migrate")
     journal = stage / "backup/private-state/00/pulls.json"
     assert json.loads(journal.read_bytes())["pulls"] == [p["pull"] for p in expected["pulls"]]
     new_binary = s.binary
@@ -178,8 +188,15 @@ def restore(s, previous, connection, pg_restore, transfer, receipt_file):
                 recovered = s.git_graph(public_pack, PUBLIC_FILE if head in PINNED_PULLS.values() else None)
                 assert recovered == public["git"] and recovered["head"] == head, head
                 public_graphs[head] = recovered
-        # A previous-version service can reopen the upgraded database and export its original base.
-        s.binary = previous
+        if migrate_schema:
+            # Preserve the upgraded installation and test recovery of the unchanged donor backup.
+            s.admin("token-revoke", *s.scope, "--token-id", token_id)
+            reader.unlink()
+            s.binary = previous
+            s.config = restore_config(s, backup, digest, s.root / "rollback-stage", connection, pg_restore)
+            reader, token_id = s.credential("rollback-reader", "human", ["read"], ttl=180)
+        else:
+            s.binary = previous
         with s.serving(reader):
             for pull in expected["pulls"]:
                 assert s.request(reader, "pull_status", pull=pull["pull"])["native_revision"] == pull["native"]
@@ -202,11 +219,11 @@ def restore(s, previous, connection, pg_restore, transfer, receipt_file):
           "backup_manifest": digest, "git_graphs": [p["git"] for p in expected["pulls"]], "public_heads": public_results,
           "public_source_revisions": len(public_graphs),
           "reader_seconds": round(elapsed, 3), "reader_revoked": True, "external_github": False,
-          "service_restarted": True, "rollback_base_git": expected["base_git"]})
+          "service_restarted": True, "rollback_method": "restore_original_backup" if migrate_schema else "same_database", "rollback_base_git": expected["base_git"]})
     print("Verified both complete Git histories after restart, refused overwrite, reopened with the previous release, and revoked the reader.")
 
 
-def upgrade(s, previous, connection, receipt_file):
+def upgrade(s, previous, connection, receipt_file, pg_dump, migrate_schema):
     """Exercise a populated Standalone database with the same pair of signed packages."""
     candidate, s.binary = s.binary, previous
     version = run(candidate, "--version").stdout.decode().strip()
@@ -250,7 +267,13 @@ def upgrade(s, previous, connection, receipt_file):
                             "validators": ["validator"]}], "reviewers": ["owner"], "approvals": 1})
             native("ref_create", key=uid(), epoch=1, name="main", head=base, policy=policy["policy"])
             refs = native("ref_snapshot")
+        if migrate_schema:
+            backup = s.root / "before-migration"
+            digest = s.value("backup", "create", "--config", s.config, "--output", backup,
+                             "--pg-dump", pg_dump, "--writers-stopped")["manifest_sha256"]
         s.binary = candidate
+        if migrate_schema:
+            s.admin("migrate")
         s.value("doctor", "--config", s.config)
         with s.serving(owner):
             assert native("ref_snapshot") == refs
@@ -261,8 +284,23 @@ def upgrade(s, previous, connection, receipt_file):
             assert json.loads((next_pack / "manifest.json").read_bytes())["version"] == 4
             new = s.client(owner, "source-import", *standalone, "--pack", next_pack, "--state", s.root / uid())["result"]["revision"]
             assert new != base
+            if migrate_schema:
+                saved_pack = s.root / "after-migration-pack"
+                s.client(owner, "source-export", *standalone, "--revision", new, "--output", saved_pack)
+                assert s.git_graph(saved_pack) == changed
+        if migrate_schema:
+            s.admin("token-revoke", *s.scope, "--token-id", token_id)
+            owner.unlink()
         s.binary = previous
+        if migrate_schema:
+            s.config = restore_config(s, backup, digest, s.root / "rollback", connection,
+                                      pg_dump.with_name("pg_restore"))
+            owner, token_id = s.credential("owner", "human", ["read", "repository.write", "policy.write"],
+                                           existing=True)
         with s.serving(owner):
+            if migrate_schema:
+                retained = s.client(owner, "source-import", *standalone, "--pack", saved_pack, "--state", s.root / uid())
+                assert retained["result"]["revision"] == new
             assert native("ref_snapshot") == refs
             assert s.git_graph(next_pack) == changed
             out = s.root / uid()
@@ -273,6 +311,7 @@ def upgrade(s, previous, connection, receipt_file):
         owner.unlink()
     write(receipt_file, {"from": before, "to": version, "binary_sha256": hashlib.sha256(candidate.read_bytes()).hexdigest(),
           "base_git": base_graph["head"], "new_git": changed["head"], "stable_refs": True, "old_server_new_client": True,
+          "rollback_method": "restore_backup_and_reimport_export" if migrate_schema else "same_database",
           "new_revision_after_rollback": True, "old_reader_v4": True, "credential_revoked": True})
     print("Verified mixed-version import, protected refs, and strict Git export of a new revision after rollback.")
 
@@ -283,6 +322,7 @@ def main():
     parser.add_argument("transfer", type=Path, nargs="?")
     parser.add_argument("--binary", required=True, type=Path)
     parser.add_argument("--previous", type=Path)
+    parser.add_argument("--migrate-schema", action="store_true", help="Restore using the donor schema, migrate, and roll back from the backup")
     parser.add_argument("--database-url-file", required=True, type=Path)
     parser.add_argument("--pg-tool", required=True, type=Path)
     parser.add_argument("--receipt", type=Path)
@@ -303,9 +343,9 @@ def main():
             create(service, args.database_url_file, args.pg_tool, args.transfer, args.public_bundle,
                    json.loads(args.public_inventory.read_bytes()))
         elif args.phase == "restore":
-            restore(service, args.previous.resolve(strict=True), args.database_url_file, args.pg_tool, args.transfer, args.receipt)
+            restore(service, args.previous.resolve(strict=True), args.database_url_file, args.pg_tool, args.transfer, args.receipt, args.migrate_schema)
         else:
-            upgrade(service, args.previous.resolve(strict=True), args.database_url_file, args.receipt)
+            upgrade(service, args.previous.resolve(strict=True), args.database_url_file, args.receipt, args.pg_tool, args.migrate_schema)
 
 
 if __name__ == "__main__":

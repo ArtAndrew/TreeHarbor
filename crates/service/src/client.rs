@@ -107,6 +107,52 @@ pub(crate) async fn send_to(
     )
     .await
 }
+/// The early route can carry three file bodies and a bounded Git proof as hex.
+pub(crate) const MAX_EARLY_CHANGE_BYTES: usize = 8 * 1024 * 1024;
+
+pub(crate) async fn early_change(
+    socket: &Path,
+    credential: &Credential,
+    request: &Path,
+    timeout: Duration,
+) -> Result<Reply> {
+    let input = files::read_private(request, MAX_EARLY_CHANGE_BYTES)?;
+    let mut fields: Value = serde_json::from_slice(&input).map_err(|_| Error::Config)?;
+    let scoped = fields.as_object_mut().ok_or(Error::Config)?;
+    for (key, value) in [
+        ("version", json!(1)),
+        ("tenant", json!(credential.scope.tenant())),
+        (
+            "repository",
+            json!(credential.scope.repository().to_string()),
+        ),
+    ] {
+        if scoped.get(key).is_some_and(|specified| specified != &value) {
+            return Err(Error::Config);
+        }
+        scoped.insert(key.into(), value);
+    }
+    let body = serde_json::to_vec(&fields).map_err(|_| Error::Config)?;
+    if body.len() > MAX_EARLY_CHANGE_BYTES {
+        return Err(Error::Size);
+    }
+    exchange(
+        Endpoint::Unix(socket),
+        &credential.token,
+        Exchange {
+            method: "POST",
+            uri: "/v1/changes/early".into(),
+            content_type: "application/json",
+            body,
+            max_response: MAX_EARLY_CHANGE_BYTES,
+            output: None,
+        },
+        timeout,
+    )
+    .await?
+    .json_reply()
+}
+
 /// Full canonical frame, not an existence probe or a promise to upload later.
 pub async fn send_object(
     socket: &Path,

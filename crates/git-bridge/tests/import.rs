@@ -775,3 +775,147 @@ fn workspace_seed_keeps_exact_head_and_private_git_mutations() {
         ));
     }
 }
+
+#[test]
+fn early_edit_rebuilds_the_git_result_tree_before_parent_history_is_available() {
+    use treeharbor_git_bridge::early::{GitPathProof, verify_edit};
+
+    for algorithm in [HashAlgorithm::Sha1, HashAlgorithm::Sha256] {
+        let f = Fixture::new(algorithm);
+        let raw = |kind: &str, id: &str| {
+            let bytes = git(&f.repo, &["cat-file", kind, id], b"");
+            bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        };
+        let original = f.blob(b"one\n");
+        let sibling = f.blob(b"leave\0unchanged");
+        let sub = f.tree(&[
+            (0o100644, &original, b"f"),
+            (0o100755, &sibling, b"sibling"),
+        ]);
+        let root = f.tree(&[(0o40000, &sub, b"sub"), (0o120000, &sibling, b"link")]);
+        let base = f.commit(&root, &[], "edit this tree");
+        let proof = GitPathProof {
+            commit_hex: raw("commit", &base),
+            trees_hex: vec![raw("tree", &root), raw("tree", &sub)],
+        };
+        let oid = format!("git:{}:{base}", algorithm.name());
+        let call = |rev: &str, p: &str, m: &str, pre: &[u8], wit: &GitPathProof| {
+            verify_edit(rev, p, m, pre, "100755", b"new\0bytes", wit)
+        };
+        let edit = call(&oid, "sub/f", "100644", b"one\n", &proof).unwrap();
+        let changed = f.blob(b"new\0bytes");
+        let new_sub = f.tree(&[(0o100755, &changed, b"f"), (0o100755, &sibling, b"sibling")]);
+        assert_eq!(edit.base_tree, root);
+        assert_eq!(
+            edit.result_tree,
+            f.tree(&[(0o40000, &new_sub, b"sub"), (0o120000, &sibling, b"link")])
+        );
+        assert!(call(&oid, "sub/f", "100644", b"ONE\n", &proof).is_err());
+        assert!(call(&oid, "sub/f", "100755", b"one\n", &proof).is_err());
+        assert!(call(&oid, "sub/sibling", "100644", b"one\n", &proof).is_err());
+        assert!(call(&oid, ".git/f", "100644", b"one\n", &proof).is_err());
+        let mut wrong = proof.clone();
+        wrong.trees_hex[0] = raw("tree", &new_sub);
+        assert!(call(&oid, "sub/f", "100644", b"one\n", &wrong).is_err());
+        wrong.trees_hex = proof.trees_hex.clone();
+        wrong.commit_hex.push_str("00");
+        assert!(call(&oid, "sub/f", "100644", b"one\n", &wrong).is_err());
+    }
+}
+
+#[test]
+fn early_change_wire_example_has_the_documented_git_trees() {
+    use treeharbor_git_bridge::early::{GitPathProof, verify_edit};
+    let vector: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../examples/early-tree/early-change-v1.json"
+    ))
+    .unwrap();
+    let proof: GitPathProof = serde_json::from_value(vector["proof"].clone()).unwrap();
+    assert_eq!(vector["original_hex"], "626173650a");
+    for (lane, hex, bytes, expected) in [
+        (
+            "a",
+            "6c6566740a",
+            b"left\n".as_slice(),
+            "cbe0ee8c3a7453f61a3b82cf8a6b9a2a5a8f14e6",
+        ),
+        (
+            "b",
+            "72696768740a",
+            b"right\n".as_slice(),
+            "f9195dfeffe02ae1327ffc7d0255b47f0a350f46",
+        ),
+    ] {
+        let task = &vector["tasks"][lane];
+        assert_eq!(task["edited_hex"], hex);
+        let verified = verify_edit(
+            vector["git_revision"].as_str().unwrap(),
+            vector["path"].as_str().unwrap(),
+            vector["mode"].as_str().unwrap(),
+            b"base\n",
+            task["mode"].as_str().unwrap(),
+            bytes,
+            &proof,
+        )
+        .unwrap();
+        assert_eq!(
+            verified.base_tree,
+            "c8aeb034b6b1d3f1d84cc0545c83f3a1b0ea9115"
+        );
+        assert_eq!(verified.result_tree, expected);
+    }
+}
+
+#[test]
+fn early_promotion_checks_siblings_and_reuses_only_digest_verified_subtrees() {
+    use treeharbor_git_bridge::SnapshotProjection;
+
+    for algorithm in [HashAlgorithm::Sha1, HashAlgorithm::Sha256] {
+        let f = Fixture::new(algorithm);
+        let live = f.store("native");
+        let changed = f.store("only-changed-objects");
+        let blob =
+            |store: &LocalStore, bytes: &[u8]| store.put(&Object::Blob(bytes.to_vec())).unwrap();
+        let snapshot = |store: &LocalStore, file, sibling| {
+            let entries =
+                [(b"a".to_vec(), file), (b"b".to_vec(), sibling)].map(|(name, target)| Entry {
+                    name: Name::new(name).unwrap(),
+                    value: EntryRef {
+                        mode: EntryMode::File,
+                        target,
+                    },
+                });
+            let root = store
+                .put(&Object::Directory(
+                    Directory::new(entries.to_vec()).unwrap(),
+                ))
+                .unwrap();
+            store.put(&Object::Snapshot { root }).unwrap()
+        };
+        let base_file = blob(&live, b"base");
+        let sibling = blob(&live, b"kept");
+        let edited_file = blob(&changed, b"edit");
+        let base = snapshot(&live, base_file, sibling);
+        let edit = snapshot(&changed, edited_file, sibling);
+        let git_sibling = f.blob(b"kept");
+        let expected = |bytes: &[u8]| {
+            f.tree(&[
+                (0o100644, &f.blob(bytes), b"a"),
+                (0o100644, &git_sibling, b"b"),
+            ])
+        };
+        let witness = SnapshotProjection::new(&live, base, algorithm).unwrap();
+        assert_eq!(witness.root(), expected(b"base"));
+        assert_eq!(
+            witness.edited_root(&changed, edit).unwrap(),
+            expected(b"edit")
+        );
+
+        let substituted_sibling = blob(&live, b"other");
+        let forged = snapshot(&live, base_file, substituted_sibling);
+        let other = SnapshotProjection::new(&live, forged, algorithm).unwrap();
+        assert_ne!(other.root(), witness.root());
+        // A new native sibling without a verified digest or accessible bytes cannot be projected.
+        assert!(other.edited_root(&changed, edit).is_err());
+    }
+}

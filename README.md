@@ -2,7 +2,7 @@
 
 **Run parallel coding agents on your own workers. Keep every submitted patch after the workers are gone.**
 
-Give two agents the same Git commit and let them change the same file. Each gets a writable workspace. TreeHarbor saves each submission with its base revision and agent run, and opens a separate GitHub draft pull request. Your team reviews and merges through its usual GitHub checks.
+Run two agents from one Git commit, even when both need to edit the same file. Each gets a writable workspace and its own ChangeSet. Once TreeHarbor acknowledges a submission, the worker can go away. Your team gets ordinary GitHub draft PRs with a trace back to the task that made each change.
 
 Built for platform teams running migrations and maintenance across disposable workers. A cached Git worktree is a good starting point. TreeHarbor is useful when your team also needs to recover a worker’s submitted change, retry publication after a lost reply, or trace a PR to the task that produced it.
 
@@ -36,13 +36,17 @@ The diff goes from `alpha` to `alpha + beta`. [Inspect a sample without running 
 | Your task | Start here |
 | --- | --- |
 | Open GitHub PRs from two workers | **Connected.** [Install on Linux and configure a test repository](docs/try-treeharbor.md). [Run and resume a pair from one exact commit](examples/connected-pr/README.md#run-a-pilot-from-one-github-commit). |
-| Start before history finishes importing | [Edit a nested file with the whole source tree available](examples/early-tree/README.md). Two Linux workers can save their edits locally and submit them after the import recovers. For root-level tasks, [project just the files they need](examples/early-checkout/README.md). |
+| Start before history finishes importing | [Edit a nested file with the whole source tree available](examples/early-tree/README.md). With two edits to one existing file, the controller can [save both ChangeSets to the service](docs/early-changes.md) before the history arrives. One ChangeSet ID recovers both files. For root-level tasks, [project just the files they need](examples/early-checkout/README.md). |
 | Keep your existing agent runtime | [Claim a task, download pinned source and submit changes over HTTPS](docs/remote-tasks-v1.md). |
 | Manage branches and review on your own infrastructure | **Standalone, experimental.** [Run the overlap example locally](examples/standalone/README.md) or [restore a protected branch on another host](docs/standalone-host-recovery.md). |
 
 **Linux alpha.** Signed packages are available for AMD64 and ARM64. Start with a test repository. Connected needs PostgreSQL, an object store, a node and a GitHub App. The reference deployment uses gVisor to isolate agent processes. Only the publisher holds the GitHub App credential. [Deployment diagram](docs/connected-pr-preview.md#system-layout) · [Release history](https://github.com/ArtAndrew/TreeHarbor/releases)
 
-## How long until two edits are saved?
+## When can the workers go away?
+
+On a fresh repository, two workers can now hand their edited file back to TreeHarbor while the original Git history is still importing. The service returns a ChangeSet ID and the expected Git tree for each edit. Even if the workers and controller disappear together, a replacement controller can recover both edits from the service using either ID. Validation and publication open after TreeHarbor verifies the imported native base. [Replay the crash on GitHub Actions](docs/benchmarks/early-changesets-v043.md)
+
+## Earlier import timings
 
 Two workers read `Cargo.toml` and independently edit `crates/service/src/main.rs` in TreeHarbor’s own Git history. With a fresh native store, **0.1.42 cut the wait for both saved ChangeSets by 83–87%** compared with 0.1.41. The importer now sends directories together with their dependencies.
 

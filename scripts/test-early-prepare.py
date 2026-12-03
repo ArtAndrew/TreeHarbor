@@ -265,6 +265,45 @@ class FullTreeCapture(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "do not match captured bytes"):
             controller.submit(SimpleNamespace(state=state, pack=pack, import_state=journal), intent)
 
+    def test_service_recovery_with_one_id_and_no_worker_state(self):
+        c = self.controller
+        edits = {"a": b"first", "b": b"second"}
+        original = (self.state / "tree-original").read_bytes()
+        ids = self.intent["tasks"]
+        tasks = {lane: dict(ids[lane], mode="100644", edited_hex=data.hex(),
+                            sha256=hashlib.sha256(data).hexdigest(), state="awaiting_base",
+                            result_tree=str(i+3)*40) for i,(lane,data) in enumerate(edits.items())}
+        reply = dict(state="awaiting_base", epoch=1, tenant="test", repository=str(uuid.uuid4()),
+                     git_revision=self.intent["git_revision"], tree=self.intent["git_tree"],
+                     path=self.intent["path"], mode="100644", original_hex=original.hex(),
+                     preimage_sha256=self.intent["preimage_sha256"], tasks=tasks)
+        recovered = self.state / "fresh"
+        args = SimpleNamespace(state=recovered, epoch=1, changeset=ids["b"]["changeset"])
+        with mock.patch.object(c, "early_request", side_effect=lambda *_: json.loads(json.dumps(reply))):
+            receipt = c.recover(args)
+            self.assertNotIn("original_hex", receipt)
+            self.assertNotIn("edited_hex", receipt["tasks"]["b"])
+            self.assertEqual(receipt, c.recover(args))
+            self.assertFalse((recovered / "workspaces").exists())
+            intent = c.load(recovered / "intent.json")
+            self.assertEqual(intent["tasks"], ids)
+            records = c.read_captured(recovered, intent)
+            for lane in ("a","b"):
+                self.assertEqual((recovered / "captured" / lane).read_bytes(), edits[lane])
+                self.assertFalse((recovered / (lane+"-operations.json")).exists())
+            # The first lane was promoted on another host after recovery. Its
+            # workspace no longer serves reads; the original retry must replay.
+            reply["state"] = "partially_accepted"
+            reply["tasks"]["a"]["state"] = "accepted"
+            c.recover(args)
+            self.assertEqual(c.load(recovered/"a-operations.json"),
+                             c.edit_operation(intent, original, records["a"], edits["a"]))
+            args.state = self.state / "another"
+            reply["tasks"]["b"]["edited_hex"] = b"corrupted".hex()
+            with self.assertRaisesRegex(ValueError, "damaged early change file"):
+                c.recover(args)
+            self.assertFalse(args.state.exists())
+
     def test_retry_before_and_after_capture_publication(self):
         controller, state, intent = self.controller, self.state, self.intent
         with mock.patch.object(Path, "rename", side_effect=OSError("before rename")):

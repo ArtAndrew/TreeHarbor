@@ -1,11 +1,13 @@
 //! Computes immutable file operations against protected server source. Memory is
 //! bounded computation scratch only: accepted bytes are fsynced in ManagedStore,
 //! then versions, pins, completion and outbox commit in PostgreSQL.
+mod early;
 use crate::{
     database::Database,
     source::{Backend, Failure},
 };
 use deadpool::managed::Pool;
+pub(crate) use early::Cache as EarlyProjectionCache;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -136,11 +138,18 @@ struct Inner {
     objects: BTreeMap<ObjectId, Object>,
     written: Vec<ObjectId>,
     bytes: usize,
+    max_objects: usize,
+    max_bytes: usize,
 }
 pub(crate) struct Scratch(RefCell<Inner>);
 impl Scratch {
     pub(crate) fn new() -> Self {
+        Self::bounded(MAX_OBJECTS, MAX_SCRATCH)
+    }
+    fn bounded(max_objects: usize, max_bytes: usize) -> Self {
         Self(RefCell::new(Inner {
+            max_objects,
+            max_bytes,
             objects: BTreeMap::new(),
             written: vec![],
             bytes: 0,
@@ -149,8 +158,8 @@ impl Scratch {
     pub(crate) fn load(&self, read: ReadObject) -> treeharbor_core::Result<()> {
         let mut inner = self.0.borrow_mut();
         if !inner.objects.contains_key(&read.id()) {
-            if inner.objects.len() >= MAX_OBJECTS
-                || read.encoded_length() > (MAX_SCRATCH - inner.bytes) as u64
+            if inner.objects.len() >= inner.max_objects
+                || read.encoded_length() > (inner.max_bytes - inner.bytes) as u64
             {
                 return Err(treeharbor_core::Error::TooLarge);
             }
@@ -164,7 +173,9 @@ impl Scratch {
         let id = ObjectId::hash_frame(&bytes);
         let mut inner = self.0.borrow_mut();
         if !inner.objects.contains_key(&id) {
-            if inner.objects.len() >= MAX_OBJECTS || bytes.len() > MAX_SCRATCH - inner.bytes {
+            if inner.objects.len() >= inner.max_objects
+                || bytes.len() > inner.max_bytes - inner.bytes
+            {
                 return Err(treeharbor_core::Error::TooLarge);
             }
             inner.bytes += bytes.len();
@@ -304,13 +315,20 @@ fn child(object: &ReadObject, id: ObjectId) -> Result<ReadNode> {
         .ok_or(fail(500, "proposal_object_error"))
 }
 
+struct Computed {
+    applied: AppliedChange,
+    objects: Vec<PreparedObject>,
+    verified: Option<(String, String)>,
+}
+
 async fn compute(
     db: &mut Metadata,
     store: &ManagedStore,
     read: ChangeSource<'_>,
     operations: Changes,
+    projection: Option<Arc<treeharbor_git_bridge::SnapshotProjection>>,
     permit: Permit,
-) -> Result<(AppliedChange, Vec<PreparedObject>)> {
+) -> Result<Computed> {
     let scratch = Scratch::new();
     let commit = source(db, store, &read, read.root()?, permit.clone()).await?;
     let Object::NativeCommit(commit_value) = commit.object() else {
@@ -408,10 +426,18 @@ async fn compute(
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let applied = prepare_change(&scratch, base, &operations).map_err(core)?;
+        let verified = projection
+            .as_deref()
+            .map(|proof| early::edited(proof, &scratch, applied.result_snapshot()))
+            .transpose()?;
         let objects = scratch
             .publications(&[applied.operations(), applied.result_snapshot()])
             .map_err(core)?;
-        Ok((applied, objects))
+        Ok(Computed {
+            applied,
+            objects,
+            verified,
+        })
     })
     .await
     .map_err(|_| fail(500, "proposal_worker_failed"))?
@@ -445,9 +471,11 @@ pub(crate) async fn compute_seal(
         store,
         ChangeSource::Seal { read, replacements },
         operations.clone(),
+        None,
         permit,
     )
     .await
+    .map(|computed| (computed.applied, computed.objects))
 }
 
 async fn publish(
@@ -498,20 +526,43 @@ async fn execute(
     read: &ProposalRead,
     command: &ProposalCommand,
     store: &ManagedStore,
+    cache: &EarlyProjectionCache,
     permit: Permit,
 ) -> Result<Value> {
-    let (applied, objects) = compute(
+    let projection = cache
+        .resolve(db, store, auth, command.epoch, read, permit.clone())
+        .await?;
+    let Computed {
+        applied,
+        objects,
+        verified,
+    } = compute(
         db,
         store,
         ChangeSource::Proposal(read),
         command.operations.clone(),
+        projection,
         permit.clone(),
     )
     .await?;
     let (ops, result) = publish(db, store, auth, command.upload, &applied, objects, permit).await?;
-    let outcome = db
-        .finish_change_proposal(auth, command, &applied, &ops, &result)
-        .await;
+    let outcome = match verified {
+        Some((base_tree, result_tree)) => {
+            db.finish_verified_early_proposal(
+                auth,
+                command,
+                &applied,
+                &ops,
+                &result,
+                (&base_tree, &result_tree),
+            )
+            .await
+        }
+        None => {
+            db.finish_change_proposal(auth, command, &applied, &ops, &result)
+                .await
+        }
+    };
     // Acknowledged roots have permanent pins; failures leave bounded temporary
     // holds. Do not turn an already committed result into an ambiguous error just
     // because optional early hold cleanup could not complete.
@@ -564,7 +615,16 @@ pub(crate) async fn submit(
         .await
         .map_err(|_| fail(500, "proposal_worker_failed"))?
         .map_err(core)?;
-        execute(&mut db.metadata, &auth, &read, &command, &store, permit).await
+        execute(
+            &mut db.metadata,
+            &auth,
+            &read,
+            &command,
+            &store,
+            &backend.early_trees,
+            permit,
+        )
+        .await
     }
     .await;
     let _ = db.metadata.close_change_proposal(*read).await;

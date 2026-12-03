@@ -9,7 +9,7 @@ pub async fn assert_latest_schema(raw: &Client) {
         .await
         .unwrap()
         .get::<_, i32>(0);
-    assert_eq!(version, 35);
+    assert_eq!(version, 36);
 }
 
 pub async fn connection(schema: &str) -> Client {
@@ -113,6 +113,7 @@ pub async fn drop_unpopulated_v33(raw: &Client) {
 // Test-only reconstruction of v33 with its real, existing agent-run rows.
 #[allow(dead_code)]
 pub async fn drop_unpopulated_v34(raw: &Client) {
+    drop_unpopulated_v36(raw).await;
     assert_eq!(
         raw.query_one(
             "SELECT count(*) FROM th_native_ref_updates WHERE kind='archive'",
@@ -139,6 +140,30 @@ pub async fn drop_unpopulated_v34(raw: &Client) {
         ALTER TABLE th_change_versions ALTER COLUMN run SET NOT NULL;
         DROP TABLE th_archive_pull_origins;
     "#,
+    )
+    .await
+    .unwrap();
+}
+
+#[allow(dead_code)]
+pub async fn drop_unpopulated_v36(raw: &Client) {
+    assert_eq!(
+        raw.query_one("SELECT count(*) FROM th_early_pairs", &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+    raw.batch_execute(
+        "DROP TRIGGER th_early_workspace_id ON th_workspaces;
+        DROP TRIGGER th_early_run_id ON th_agent_runs;
+        DROP TRIGGER th_early_upload_id ON th_change_uploads;
+        DROP FUNCTION th_respect_early_identity();
+        DROP FUNCTION th_early_completed_import(text,uuid,bigint,text,bytea,text);
+        DROP INDEX th_early_source_finish,th_awaiting_native_base;
+        DROP TABLE th_early_changes,th_early_pairs;
+        ALTER TABLE th_changesets DROP CONSTRAINT th_changesets_latest_version_check;
+        ALTER TABLE th_changesets ADD CHECK(latest_version>0);",
     )
     .await
     .unwrap();

@@ -230,12 +230,12 @@ impl<S: ObjectStore> ObjectStore for Budget<'_, S> {
         Ok(id)
     }
 }
-struct TreeEntry {
-    name: Name,
-    mode: EntryMode,
-    oid: Vec<u8>,
+pub(super) struct TreeEntry {
+    pub(super) name: Name,
+    pub(super) mode: EntryMode,
+    pub(super) oid: Vec<u8>,
 }
-fn tree(raw: &[u8], algorithm: HashAlgorithm) -> Result<Vec<TreeEntry>> {
+pub(super) fn tree(raw: &[u8], algorithm: HashAlgorithm) -> Result<Vec<TreeEntry>> {
     let mut at = 0;
     let mut entries = Vec::new();
     let mut previous = None;

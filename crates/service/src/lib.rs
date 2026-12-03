@@ -14,6 +14,7 @@ pub mod config;
 pub mod database;
 mod doctor;
 pub mod download;
+mod early_changes;
 pub mod files;
 mod github;
 mod handoff_projection;

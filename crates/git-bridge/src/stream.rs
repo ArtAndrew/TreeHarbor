@@ -1,6 +1,6 @@
 use crate::{Error, HashAlgorithm, Limits, Result, check_deadline, origin, pack};
 use std::{collections::BTreeMap, path::Path, time::Instant};
-use treeharbor_core::{EntryMode, Object, ObjectId, ObjectStore, RepoPath};
+use treeharbor_core::{Directory, EntryMode, Object, ObjectId, ObjectStore, RepoPath};
 
 pub(crate) struct Graph {
     pub commits: BTreeMap<ObjectId, String>,
@@ -12,7 +12,7 @@ pub(super) fn get(store: &impl ObjectStore, id: ObjectId) -> Result<Object> {
     checked_object(store, id).map(|(object, _)| object)
 }
 
-fn checked_object(store: &impl ObjectStore, id: ObjectId) -> Result<(Object, usize)> {
+pub(super) fn checked_object(store: &impl ObjectStore, id: ObjectId) -> Result<(Object, usize)> {
     let object = store.get(id)?;
     let frame = object.encode()?;
     if ObjectId::hash_frame(&frame) != id {
@@ -153,6 +153,33 @@ pub(crate) fn write(
     Ok(graph)
 }
 
+pub(super) fn tree_bytes<'a>(
+    dir: &Directory,
+    lookup: impl Fn(ObjectId) -> Result<&'a [u8]>,
+) -> Result<Vec<u8>> {
+    // Git orders a directory name as if it had a trailing slash.
+    let mut sorted: Vec<_> = dir
+        .entries()
+        .iter()
+        .map(|entry| {
+            let mut key = entry.name.as_bytes().to_vec();
+            if entry.value.mode == EntryMode::Directory {
+                key.push(b'/');
+            }
+            (key, entry)
+        })
+        .collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut raw = Vec::new();
+    for (_, entry) in sorted {
+        raw.extend_from_slice(format!("{:o} ", entry.value.mode as u32).as_bytes());
+        raw.extend_from_slice(entry.name.as_bytes());
+        raw.push(0);
+        raw.extend_from_slice(lookup(entry.value.target)?);
+    }
+    Ok(raw)
+}
+
 pub(crate) fn project(
     store: &impl ObjectStore,
     refs: &BTreeMap<String, ObjectId>,
@@ -175,29 +202,11 @@ pub(crate) fn project(
         let oid = match object {
             Object::Blob(bytes) => object_id("blob", &bytes)?,
             Object::Directory(dir) => {
-                // Git orders a directory name as if it had a trailing slash.
-                let mut sorted: Vec<_> = dir
-                    .entries()
-                    .iter()
-                    .map(|entry| {
-                        let mut key = entry.name.as_bytes().to_vec();
-                        if entry.value.mode == EntryMode::Directory {
-                            key.push(b'/');
-                        }
-                        (key, entry)
-                    })
-                    .collect();
-                sorted.sort_by(|a, b| a.0.cmp(&b.0));
-                let mut raw = Vec::new();
-                for (_, entry) in sorted {
-                    raw.extend_from_slice(format!("{:o} ", entry.value.mode as u32).as_bytes());
-                    raw.extend_from_slice(entry.name.as_bytes());
-                    raw.push(0);
-                    raw.extend_from_slice(
-                        ids.get(&entry.value.target)
-                            .ok_or(Error::InvalidProjection)?,
-                    );
-                }
+                let raw = tree_bytes(&dir, |id| {
+                    ids.get(&id)
+                        .map(Vec::as_slice)
+                        .ok_or(Error::InvalidProjection)
+                })?;
                 object_id("tree", &raw)?
             }
             Object::Snapshot { root } => ids.get(&root).ok_or(Error::InvalidProjection)?.clone(),

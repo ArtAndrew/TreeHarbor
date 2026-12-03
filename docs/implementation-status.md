@@ -1,5 +1,9 @@
 # Implementation status
 
+## 0.1.43-alpha.1 — early server receipts for a pair of Connected changes
+
+A controller can reserve two ChangeSet IDs before launch and save the workers’ changes to PostgreSQL as soon as the workers stop. The service verifies a Git path proof and computes both result trees. The same principal can recover the two edited files, original bytes and task IDs from a fresh controller. The saved changes remain in `awaiting_base` until their native versions exist. [Operator guide](../examples/early-tree/README.md) · [Protocol and limits](early-changes.md) · [Comparison with 0.1.42 and Git](benchmarks/early-changesets-v043.md).
+
 ## 0.1.42-alpha.1 — batch related objects during a local history import
 
 The Rust client and service support dependency-ordered batches for local full-pack imports. A client can resume its upload against an older service. Each acknowledged group has checked object identities, durable bytes and a committed record of its dependencies. The importer finishes the native base before the submission controller can record a ChangeSet. [Wire format and retry behavior](source-blob-batches.md#upload-a-group-of-related-frames) · [Two-worker timings, interruption and Git exports](benchmarks/import-changesets-v042.md).

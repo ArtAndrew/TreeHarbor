@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.43-alpha.1 — save edits before the Git history import finishes
+
+A Connected controller can save two workers' edits to one file in a single database transaction. The service returns their permanent ChangeSet IDs and Git result trees. Another controller can recover both files by either ID, even while their native base is still importing. Native version 1 becomes available after the full import and the usual admission checks. [Run the example](examples/early-tree/README.md) · [Upgrade from 0.1.42](docs/release-packaging.md#upgrade-from-0142-alpha1).
+
 ## 0.1.42-alpha.1 — save two agent edits sooner on a cold import
 
 The local full-pack importer now sends related source objects together. A directory can travel in the same request as the files it references. Each object keeps its checksum and durable storage. The server verifies dependencies before it acknowledges the group. Existing upload journals can resume after a restart. [Comparison with 0.1.41 and Git worktrees](docs/benchmarks/import-changesets-v042.md) · [Upgrade from 0.1.41](docs/release-packaging.md#upgrade-from-0141-alpha1).
