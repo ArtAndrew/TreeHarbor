@@ -74,15 +74,20 @@ def git_control(mirror, root, base, other):
                    '-c', 'user.name=CI fixture', '-c', 'user.email=ci@example.invalid',
                    *fsync, '-C', directory, *argv, env=ENV)
 
-    def add(lane):
-        command(mirror, 'worktree', 'add', '--quiet', '-b', refs[lane], workspaces[lane], REV)
+    # Git reads the common worktree registry when adding an entry. Register both
+    # before checking files out so neither add sees a half-created peer entry.
+    for lane in LANES:
+        command(mirror, 'worktree', 'add', '--no-checkout', '--quiet', '-b', refs[lane], workspaces[lane], REV)
+
+    def checkout(lane):
+        command(workspaces[lane], 'reset', '--quiet', '--hard', REV)
 
     def save(lane):
         command(workspaces[lane], 'add', '--', TARGET, durable=True)
         command(workspaces[lane], 'commit', '--quiet', '-m', 'Retain independent source edit ' + lane, durable=True)
 
     with ThreadPoolExecutor(2) as pool:
-        list(pool.map(add, LANES))
+        list(pool.map(checkout, LANES))
         ready = elapsed(start)
         writes = write_pair(workspaces, base, other, start)
         list(pool.map(save, LANES))

@@ -1,12 +1,12 @@
 # How soon can two workers hand off their edits?
 
-Two workers start from the same commit in TreeHarbor's own Git repository. Both read `Cargo.toml`; each appends a different line to `crates/service/src/main.rs`. The source snapshot contains 1,414 files and has 311 commits of history. [Pinned Git revision](https://github.com/ArtAndrew/TreeHarbor/commit/d170e13a3236e025dbddb0c6deed8d708a02e0e1)
+Two workers start from the same commit in TreeHarbor's own Git repository. Each reads `Cargo.toml` and appends a different line to `crates/service/src/main.rs`. The source snapshot contains 1,414 files and has 311 commits of history. [Pinned Git revision](https://github.com/ArtAndrew/TreeHarbor/commit/d170e13a3236e025dbddb0c6deed8d708a02e0e1)
 
 ## What the clock measures
 
-- **First durable service receipt.** In 0.1.43 the service can save the two edited files, their run and ChangeSet IDs and their expected Git result trees before it has imported the history. Each ChangeSet is then `awaiting_base`. An operator can recover both files using either ID after the controller and its workspaces disappear. In 0.1.42 the controller could save its captures locally before import; the first copy recoverable from the service arrived at native submission.
+- **First durable service receipt.** In 0.1.43 the service can save the two edited files, their run and ChangeSet IDs and their expected Git result trees before it has imported the history. Each ChangeSet is then `awaiting_base`. An operator can recover both files using either ID after the controller and its workspaces disappear. In 0.1.42 the controller could save its captures locally before import. The first copy recoverable from the service arrived at native submission.
 - **Native version ready.** Once the exact base arrives, the submission is checked against it and gets native version 1. This is the first point at which a native version exists for validation or publication.
-- **Git control.** Two full Git worktrees start from the same local mirror. We time both durable branch commits using `core.fsync=all` and `core.fsyncMethod=fsync`, then clean up the worktrees. Both branches must still contain the expected changes.
+- **Git control.** The timer starts before both `git worktree add --no-checkout -b <branch> <path> <commit>` registrations. We register the worktrees in sequence, then run `git reset --hard <commit>` concurrently in both. Both workers edit the file, then run `git add` and `git commit` with `core.fsync=all` and `core.fsyncMethod=fsync`. The timer stops when both commits return. Both branches must still contain the expected changes after cleanup.
 
 ## Method
 

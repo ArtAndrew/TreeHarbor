@@ -40,6 +40,8 @@ The diff goes from `alpha` to `alpha + beta`. [Inspect a sample without running 
 | Keep your existing agent runtime | [Claim a task, download pinned source and submit changes over HTTPS](docs/remote-tasks-v1.md). |
 | Manage branches and review on your own infrastructure | **Standalone, experimental.** [Run the overlap example locally](examples/standalone/README.md) or [restore a protected branch on another host](docs/standalone-host-recovery.md). |
 
+If you run a pilot, time your first draft PR and repeat the task on a second commit. Include your repository size, worker count, Git baseline and the first step that needed help. [Share a pilot result](https://github.com/ArtAndrew/TreeHarbor/discussions/144)
+
 **Linux alpha.** Signed packages are available for AMD64 and ARM64. Start with a test repository. Connected needs PostgreSQL, an object store, a node and a GitHub App. The reference deployment uses gVisor to isolate agent processes. Only the publisher holds the GitHub App credential. [Deployment diagram](docs/connected-pr-preview.md#system-layout) · [Release history](https://github.com/ArtAndrew/TreeHarbor/releases)
 
 ## When can the workers go away?
@@ -66,4 +68,4 @@ Anthropic’s Scion inspired giving agents only the source they need. OpenAI’s
 
 TreeHarbor is source-available under the [Elastic License 2.0](LICENSE).
 
-[Report a pilot result](https://github.com/ArtAndrew/TreeHarbor/discussions/144) · [Roadmap](ROADMAP.md) · [Implementation status](docs/implementation-status.md) · [Contributing](CONTRIBUTING.md)
+[Roadmap](ROADMAP.md) · [Implementation status](docs/implementation-status.md) · [Contributing](CONTRIBUTING.md)
